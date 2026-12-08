@@ -2,7 +2,7 @@
    - Guarda la app en el teléfono para que abra aunque no haya internet.
    - No toca las llamadas al programa de Google (siempre van a internet).
    - VERSION cambia con cada actualización publicada: los celulares se actualizan solos. */
-const VERSION = 'bc83d8d1fa';
+const VERSION = 'b74893dd58';
 const CACHE = 'la-elegante-' + VERSION;
 const SHELL = [
   './',
@@ -16,6 +16,7 @@ const SHELL = [
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
+  './icons/apple-touch-icon.png',
   './icons/favicon-32.png',
   './vendor/fa/css/fontawesome.min.css',
   './vendor/fa/css/solid.min.css',
@@ -31,7 +32,8 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' = siempre la versión nueva del servidor, nunca una copia vieja del navegador
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -50,7 +52,7 @@ self.addEventListener('fetch', (event) => {
   // Página y config.js: primero internet; sin señal, la copia guardada
   if (req.mode === 'navigate' || url.pathname.endsWith('/config.js')) {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then((resp) => {
           if (resp.ok && !url.pathname.endsWith('/config.js')) return resp;
           if (resp.ok) { const copy = resp.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
