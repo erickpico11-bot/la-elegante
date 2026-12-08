@@ -5,5 +5,5 @@
    Debe terminar en /exec
    ===================================================================== */
 window.APP_CONFIG = {
-  API_URL: 'PEGA_AQUI_LA_URL_DE_TU_APPS_SCRIPT',
+  API_URL: 'https://script.google.com/macros/s/AKfycbzy0Jm8KEA2RgjCi39Np_tn1Ai_6Xj1kxX_BHzwi5q-wG2ai7f-eEpSprnClr20I0Nh/exec',
 };
