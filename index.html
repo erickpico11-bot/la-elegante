@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>La Elegante POS</title>
+  <meta name="description" content="Control de caja con lectura IA del cuaderno e inventario multi-local · Licorería La Elegante" />
+  <meta name="theme-color" content="#09090b" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="La Elegante" />
+  <link rel="stylesheet" href="vendor/inter/400.css" />
+  <link rel="stylesheet" href="vendor/inter/600.css" />
+  <link rel="stylesheet" href="vendor/inter/700.css" />
+  <link rel="stylesheet" href="vendor/inter/800.css" />
+  <link rel="stylesheet" href="vendor/fa/css/fontawesome.min.css" />
+  <link rel="stylesheet" href="vendor/fa/css/solid.min.css" />
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body class="min-h-screen flex flex-col bg-brand-950 text-zinc-100 font-sans">
+  <div id="toast-container" class="fixed top-3 inset-x-3 sm:inset-x-auto sm:right-4 z-[60] flex flex-col gap-2 sm:max-w-sm pointer-events-none safe-top"></div>
+
+  <div id="modal-backdrop" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden items-end sm:items-center justify-center sm:p-4 overflow-y-auto">
+    <div id="modal-content" class="bg-brand-900 border border-zinc-800 rounded-t-3xl sm:rounded-2xl w-full sm:max-w-lg shadow-2xl max-h-[92vh] overflow-y-auto"></div>
+  </div>
+
+  <div id="app" class="flex-1 flex flex-col">
+    <div class="flex-1 flex items-center justify-center text-zinc-500 text-sm">Cargando…</div>
+  </div>
+
+  <noscript>Esta aplicación necesita JavaScript.</noscript>
+  <script src="config.js"></script>
+  <script src="js/util.js"></script>
+  <script src="js/queue.js"></script>
+  <script src="js/worker.js"></script>
+  <script src="js/admin.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
