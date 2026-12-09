@@ -62,8 +62,19 @@ function setShift(shift) {
 const draftKey = () => 'le_draft_' + W.shift.id;
 const newKey = () => Math.random().toString(36).slice(2, 10);
 
+/** Normaliza el método de pago y los montos: efectivo, transferencia o mixto (parte y parte). */
+function applySplit(it) {
+  const sub = round2(Number(it.subtotal) || 0);
+  if (it.paymentMethod === 'transferencia') { it.cashAmount = 0; it.transferAmount = sub; }
+  else if (it.paymentMethod === 'mixto') {
+    it.transferAmount = Math.min(sub, Math.max(0, round2(Number(it.transferAmount) || 0)));
+    it.cashAmount = round2(sub - it.transferAmount);
+  } else { it.paymentMethod = 'efectivo'; it.cashAmount = sub; it.transferAmount = 0; }
+  return it;
+}
+
 function itemFromParsed(it, sheetId) {
-  return {
+  return applySplit({
     key: newKey(),
     productId: it.productId || null,
     description: it.description,
@@ -72,11 +83,13 @@ function itemFromParsed(it, sheetId) {
     unitPrice: it.unitPrice,
     subtotal: it.subtotal,
     paymentMethod: it.paymentMethod,
+    transferAmount: it.transferAmount,
+    excluded: !!it.excluded,
     confidence: it.confidence || 'alta',
     priceMismatch: !!it.priceMismatch,
     source: it.source || 'ocr',
     sheetId: sheetId || it.sheetId || null,
-  };
+  });
 }
 
 function loadDraft() {
@@ -90,6 +103,7 @@ function loadDraft() {
     }
   }
   W.draft = d;
+  W.draft.items.forEach((i) => { if (i.cashAmount === undefined) applySplit(i); }); // borradores de la versión anterior
   // Hojas leídas en otro momento que aún no están en el borrador
   for (const sh of W.shift.sheets || []) {
     if (sh.status === 'done' && sh.parsed && !W.draft.mergedSheets.includes(sh.id)) mergeSheet(sh.id, sh.parsed, false);
@@ -106,16 +120,22 @@ function mergeSheet(sheetId, parsed, notify = true) {
   W.draft.confirmed = false;
   saveDraft();
   if (notify) {
-    const n = (parsed.items || []).length;
-    toast(n ? `La IA leyó ${n} ventas. Revisa y confirma.` : 'La IA no encontró ventas en la foto. Intenta con otra más clara.', n ? 'success' : 'warning', 4500);
+    const all = parsed.items || [];
+    const n = all.filter((i) => !i.excluded).length;
+    const crossed = all.length - n;
+    toast(n ? `La IA leyó ${n} ventas${crossed ? ` y ${crossed} tachada(s)` : ''}. Revisa y confirma.` : 'La IA no encontró ventas en la foto. Intenta con otra más clara.', n ? 'success' : 'warning', 5000);
   }
 }
 function draftTotals() {
-  const items = W.draft.items;
-  const cash = round2(items.filter((i) => i.paymentMethod === 'efectivo').reduce((a, i) => a + Number(i.subtotal), 0));
-  const transfer = round2(items.filter((i) => i.paymentMethod === 'transferencia').reduce((a, i) => a + Number(i.subtotal), 0));
+  const items = W.draft.items.filter((i) => !i.excluded);
+  const cash = round2(items.reduce((a, i) => a + Number(i.cashAmount || 0), 0));
+  const transfer = round2(items.reduce((a, i) => a + Number(i.transferAmount || 0), 0));
   const expenses = round2((W.shift?.expenses || []).reduce((a, e) => a + Number(e.amount), 0));
-  return { cash, transfer, total: round2(cash + transfer), expenses };
+  return {
+    cash, transfer, total: round2(cash + transfer), expenses,
+    nCash: items.filter((i) => i.cashAmount > 0).length,
+    nTransfer: items.filter((i) => i.transferAmount > 0).length,
+  };
 }
 const findItem = (key) => W.draft.items.find((i) => i.key === key);
 const productById = (id) => W.products.find((p) => p.id === Number(id));
@@ -261,12 +281,38 @@ Actions.qty = (el) => {
   it.qty = Math.max(1, it.qty + Number(el.dataset.delta));
   if (it.unitPrice) it.subtotal = round2(it.qty * it.unitPrice);
   it.priceMismatch = false;
+  applySplit(it);
   touchDraft();
 };
 Actions.toggleMethod = (el) => {
   const it = findItem(el.dataset.key);
   if (!it) return;
-  it.paymentMethod = it.paymentMethod === 'efectivo' ? 'transferencia' : 'efectivo';
+  // Efectivo → Transferencia → Mixto (parte y parte) → Efectivo
+  const next = { efectivo: 'transferencia', transferencia: 'mixto', mixto: 'efectivo' }[it.paymentMethod] || 'efectivo';
+  it.paymentMethod = next;
+  if (next === 'mixto') it.transferAmount = 0; // el trabajador escribe cuánto fue por transferencia
+  applySplit(it);
+  touchDraft();
+  if (next === 'mixto') {
+    setTimeout(() => {
+      const input = document.querySelector(`input[data-change="itemTransfer"][data-key="${it.key}"]`);
+      if (input) input.focus();
+    }, 50);
+  }
+};
+Changes.itemTransfer = (el) => {
+  const it = findItem(el.dataset.key);
+  const v = Number(el.value);
+  if (!it || !Number.isFinite(v) || v < 0) return rerenderWorker();
+  if (v >= it.subtotal) toast('La parte por transferencia debe ser menor que el total. Si fue todo por banco, elige "Transf."', 'warning', 5000);
+  it.transferAmount = Math.min(round2(v), it.subtotal);
+  applySplit(it);
+  touchDraft();
+};
+Actions.includeItem = (el) => {
+  const it = findItem(el.dataset.key);
+  if (!it) return;
+  it.excluded = !it.excluded;
   touchDraft();
 };
 Actions.removeItem = (el) => {
@@ -279,6 +325,7 @@ Changes.itemSubtotal = (el) => {
   if (!it || !Number.isFinite(v) || v < 0) return rerenderWorker();
   it.subtotal = round2(v);
   it.priceMismatch = it.productId ? Math.abs(it.qty * it.unitPrice - it.subtotal) > 0.009 : false;
+  applySplit(it);
   touchDraft();
 };
 Changes.itemProduct = (el) => {
@@ -291,6 +338,7 @@ Changes.itemProduct = (el) => {
   if (!(it.subtotal > 0)) it.subtotal = round2(it.qty * p.price);
   it.priceMismatch = Math.abs(it.qty * p.price - it.subtotal) > 0.009;
   it.confidence = 'alta';
+  applySplit(it);
   touchDraft();
 };
 Forms.addManualItem = (form, d) => {
@@ -299,7 +347,12 @@ Forms.addManualItem = (form, d) => {
   const amount = d.amount !== '' && d.amount !== undefined ? round2(d.amount) : null;
   if (!p && !(amount > 0)) throw new Error('Para una venta sin producto escribe el monto.');
   if (!p && !String(d.description || '').trim()) throw new Error('Describe la venta (ej: "Cigarrillos").');
-  W.draft.items.push({
+  const manualTransfer = d.method === 'mixto' ? round2(d.transferPart || 0) : 0;
+  if (d.method === 'mixto') {
+    const total = amount !== null && amount >= 0 ? amount : round2(qty * p.price);
+    if (!(manualTransfer > 0 && manualTransfer < total)) throw new Error('En pago mixto escribe cuánto fue por transferencia (menos que el total).');
+  }
+  W.draft.items.push(applySplit({
     key: newKey(),
     productId: p ? p.id : null,
     description: p ? p.name : String(d.description).trim(),
@@ -307,14 +360,20 @@ Forms.addManualItem = (form, d) => {
     qty,
     unitPrice: p ? p.price : round2((amount || 0) / qty),
     subtotal: amount !== null && amount >= 0 ? amount : round2(qty * p.price),
-    paymentMethod: d.method === 'transferencia' ? 'transferencia' : 'efectivo',
+    paymentMethod: ['transferencia', 'mixto'].includes(d.method) ? d.method : 'efectivo',
+    transferAmount: manualTransfer,
+    excluded: false,
     confidence: 'alta',
     priceMismatch: false,
     source: 'manual',
     sheetId: null,
-  });
+  }));
   touchDraft();
   toast('Venta agregada', 'success', 1800);
+};
+Changes.manualMethod = (el) => {
+  const w = document.getElementById('manual-transfer-wrap');
+  if (w) w.classList.toggle('hidden', el.value !== 'mixto');
 };
 Changes.manualProduct = (el) => {
   const desc = document.getElementById('manual-desc-wrap');
@@ -323,13 +382,14 @@ Changes.manualProduct = (el) => {
 
 async function confirmItems() {
   const body = {
-    items: W.draft.items.map((i) => ({
+    items: W.draft.items.filter((i) => !i.excluded).map((i) => ({
       productId: i.productId,
       description: i.description,
       rawText: i.rawText,
       qty: i.qty,
       subtotal: i.subtotal,
       paymentMethod: i.paymentMethod,
+      transferAmount: i.transferAmount,
       source: i.source,
       sheetId: i.sheetId,
     })),
@@ -339,8 +399,13 @@ async function confirmItems() {
   W.draft.confirmed = true;
   saveDraft();
 }
+function checkMixed() {
+  const bad = W.draft.items.find((i) => !i.excluded && i.paymentMethod === 'mixto' && !(i.transferAmount > 0 && i.transferAmount < i.subtotal));
+  if (bad) throw new Error(`En "${bad.description}" (pago mixto) escribe cuánto fue por transferencia.`);
+}
 Actions.confirmItems = async (el) => {
-  const missing = W.draft.items.filter((i) => !i.productId).length;
+  checkMixed();
+  const missing = W.draft.items.filter((i) => !i.excluded && !i.productId).length;
   if (missing) {
     const ok = await confirmDialog({
       title: 'Hay ventas sin producto',
@@ -414,8 +479,9 @@ Forms.closeShift = async (form, d) => {
   if (W.queue.length) throw new Error('Aún hay fotos sin subir. Espera a tener internet para cerrar.');
   const cash = Number(d.physicalCash);
   if (d.physicalCash === '' || !Number.isFinite(cash) || cash < 0) throw new Error('Escribe cuánto efectivo contaste en el cajón.');
+  checkMixed();
   const t = draftTotals();
-  const noSales = W.draft.items.length === 0;
+  const noSales = W.draft.items.filter((i) => !i.excluded).length === 0;
 
   const ok = await confirmDialog({
     title: '¿Cerrar turno y entregar caja?',
@@ -625,11 +691,28 @@ function renderSheetTab() {
   const productOptions = (selected) =>
     W.products.map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)} (${money(p.price)})</option>`).join('');
 
+  const METHOD_STYLE = {
+    efectivo: ['bg-emerald-500/15 border-emerald-500/50 text-emerald-300', 'fa-money-bill-wave', 'Efectivo'],
+    transferencia: ['bg-sky-500/15 border-sky-500/60 text-sky-300', 'fa-building-columns', 'Transf.'],
+    mixto: ['bg-violet-500/15 border-violet-500/60 text-violet-300', 'fa-code-merge', 'Mixto'],
+  };
   const itemsHtml = items.map((it) => {
-    const isTr = it.paymentMethod === 'transferencia';
+    if (it.excluded) {
+      return `
+      <div class="rounded-xl p-3 border border-dashed border-zinc-700 bg-zinc-900/60 flex items-center gap-3">
+        <div class="min-w-0 flex-1">
+          <div class="text-[11px] font-bold text-zinc-400"><i class="fa-solid fa-strikethrough"></i> La IA la vio TACHADA · no se suma</div>
+          <div class="text-sm text-zinc-500 line-through truncate">${it.qty} × ${esc(it.description)} · ${money(it.subtotal)}</div>
+          ${it.rawText ? `<div class="text-[11px] text-zinc-600 italic truncate">Escrito: “${esc(it.rawText)}”</div>` : ''}
+        </div>
+        <button data-act="includeItem" data-key="${it.key}" class="shrink-0 px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-500/50 text-amber-300 text-[11px] font-bold">Sí se vendió<br/>· Incluir</button>
+      </div>`;
+    }
+    const [mCls, mIcon, mLabel] = METHOD_STYLE[it.paymentMethod] || METHOD_STYLE.efectivo;
     const warn = !it.productId || it.confidence === 'baja';
+    const mixedMissing = it.paymentMethod === 'mixto' && !(it.transferAmount > 0 && it.transferAmount < it.subtotal);
     return `
-      <div class="rounded-xl p-3 space-y-2.5 border ${warn ? 'border-amber-500/60 bg-amber-500/5' : 'border-zinc-700/80 bg-brand-800'}">
+      <div class="rounded-xl p-3 space-y-2.5 border ${warn || mixedMissing ? 'border-amber-500/60 bg-amber-500/5' : 'border-zinc-700/80 bg-brand-800'}">
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0 flex-1">
             ${it.productId
@@ -650,8 +733,8 @@ function renderSheetTab() {
             <span class="w-8 text-center text-sm font-bold text-white">${it.qty}</span>
             <button data-act="qty" data-key="${it.key}" data-delta="1" class="w-9 h-9 text-zinc-300 font-bold text-lg">+</button>
           </div>
-          <button data-act="toggleMethod" data-key="${it.key}" class="flex-1 h-9 rounded-lg text-[11px] font-extrabold uppercase tracking-wide border ${isTr ? 'bg-sky-500/15 border-sky-500/60 text-sky-300' : 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'}">
-            <span class="whitespace-nowrap"><i class="fa-solid ${isTr ? 'fa-building-columns' : 'fa-money-bill-wave'}"></i> ${isTr ? 'Transf.' : 'Efectivo'}</span>
+          <button data-act="toggleMethod" data-key="${it.key}" class="flex-1 h-9 rounded-lg text-[11px] font-extrabold uppercase tracking-wide border ${mCls}">
+            <span class="whitespace-nowrap"><i class="fa-solid ${mIcon}"></i> ${mLabel}</span>
           </button>
           <div class="relative w-24 shrink-0">
             <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-amber-400 text-xs font-bold">$</span>
@@ -659,6 +742,17 @@ function renderSheetTab() {
               class="w-full h-9 bg-zinc-900 border border-zinc-700 rounded-lg pl-5 pr-2 text-right text-sm font-bold text-amber-300 outline-none focus:border-amber-500" />
           </div>
         </div>
+        ${it.paymentMethod === 'mixto' ? `
+        <div class="flex items-center gap-2 rounded-lg bg-violet-500/10 border border-violet-500/30 px-2.5 py-2">
+          <span class="text-[11px] text-sky-300 font-bold whitespace-nowrap"><i class="fa-solid fa-building-columns"></i> Transf.</span>
+          <div class="relative w-24">
+            <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-sky-300 text-xs font-bold">$</span>
+            <input type="number" step="0.01" min="0" inputmode="decimal" value="${it.transferAmount ? Number(it.transferAmount).toFixed(2) : ''}" placeholder="0.00" data-change="itemTransfer" data-key="${it.key}"
+              class="w-full h-8 bg-zinc-900 border ${mixedMissing ? 'border-amber-500' : 'border-zinc-700'} rounded-lg pl-5 pr-2 text-right text-sm font-bold text-sky-300 outline-none focus:border-sky-500" />
+          </div>
+          <span class="ml-auto text-[11px] text-emerald-300 font-bold whitespace-nowrap"><i class="fa-solid fa-money-bill-wave"></i> Efectivo ${money(it.cashAmount)}</span>
+        </div>
+        ${mixedMissing ? '<div class="text-[11px] text-amber-300"><i class="fa-solid fa-triangle-exclamation"></i> Escribe cuánto se pagó por transferencia; el resto se cuenta como efectivo.</div>' : ''}` : ''}
       </div>`;
   }).join('');
 
@@ -666,7 +760,7 @@ function renderSheetTab() {
     <section class="card p-4 sm:p-5 space-y-4">
       <div>
         <h3 class="text-base font-bold text-white flex items-center gap-2"><i class="fa-solid fa-wand-magic-sparkles text-amber-400"></i> Foto de la hoja de ventas</h3>
-        <p class="text-xs text-zinc-400 mt-0.5">Toma foto al cuaderno. La IA lee cada venta y separa <b class="text-emerald-300">efectivo</b> de <b class="text-sky-300">transferencia</b> (cuando dice “transf.” al lado).</p>
+        <p class="text-xs text-zinc-400 mt-0.5">Toma foto al cuaderno. La IA lee cada venta y separa <b class="text-emerald-300">efectivo</b> de <b class="text-sky-300">transferencia</b> (cuando dice “transf.” al lado). Toca el botón de pago para cambiar entre <b class="text-emerald-300">Efectivo</b>, <b class="text-sky-300">Transf.</b> y <b class="text-violet-300">Mixto</b> (parte y parte).</p>
         ${!S.ocrConfigured ? '<p class="text-xs text-rose-300 mt-2"><i class="fa-solid fa-triangle-exclamation"></i> La lectura IA no está configurada en el servidor. Puedes ingresar las ventas a mano abajo.</p>' : ''}
       </div>
       <div class="grid grid-cols-2 gap-3">
@@ -689,7 +783,7 @@ function renderSheetTab() {
     <section class="card p-4 sm:p-5 space-y-3">
       <div class="flex items-center justify-between">
         <span class="text-xs font-bold uppercase tracking-wider text-zinc-400">Ventas detectadas · verifica</span>
-        <span class="text-xs text-amber-400 font-semibold">${items.length} líneas</span>
+        <span class="text-xs text-amber-400 font-semibold">${items.filter((i) => !i.excluded).length} líneas${items.some((i) => i.excluded) ? ` · ${items.filter((i) => i.excluded).length} tachada(s)` : ''}</span>
       </div>
       ${items.length ? itemsHtml : '<div class="text-center py-6 text-xs text-zinc-500 bg-brand-800/30 rounded-xl border border-dashed border-zinc-800">Aún no hay ventas. Toma la foto de la hoja o agrégalas a mano.</div>'}
 
@@ -701,8 +795,9 @@ function renderSheetTab() {
           <div class="grid grid-cols-3 gap-2">
             <input name="qty" type="number" min="1" value="1" inputmode="numeric" class="inp py-2.5 text-xs text-center" aria-label="Cantidad" />
             <input name="amount" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Monto $ (auto)" class="inp py-2.5 text-xs" />
-            <select name="method" class="inp py-2.5 text-xs"><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option></select>
+            <select name="method" data-change="manualMethod" class="inp py-2.5 text-xs"><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="mixto">Mixto (parte y parte)</option></select>
           </div>
+          <div id="manual-transfer-wrap" class="hidden"><input name="transferPart" type="number" step="0.01" min="0" inputmode="decimal" placeholder="¿Cuánto fue por transferencia? $" class="inp py-2.5 text-xs" /></div>
           <button type="submit" class="w-full py-2.5 rounded-xl bg-zinc-700 hover:bg-zinc-600 text-white text-xs font-bold">+ Añadir a la lista</button>
         </form>
       </details>
@@ -801,7 +896,7 @@ function renderCloseTab() {
   const warnings = [];
   if (pendingQ) warnings.push(`Hay ${pendingQ} foto(s) guardadas sin subir. Conéctate a internet antes de cerrar.`);
   if (errSheets) warnings.push(`${errSheets} hoja(s) no se pudieron leer. Ve a <em>Hoja</em> y toca “Reintentar IA”, o ingresa las ventas a mano.`);
-  if (!W.draft.items.length) warnings.push('Aún no hay ventas registradas. Ve a <em>Hoja</em> y sube la foto del cuaderno.');
+  if (!W.draft.items.filter((i) => !i.excluded).length) warnings.push('Aún no hay ventas registradas. Ve a <em>Hoja</em> y sube la foto del cuaderno.');
   else if (!W.draft.confirmed) warnings.push('Las ventas aún no están confirmadas: se confirmarán automáticamente al cerrar.');
 
   return `
@@ -814,9 +909,9 @@ function renderCloseTab() {
 
       <div class="rounded-xl bg-brand-800/80 border border-zinc-700 p-3.5 space-y-2 text-sm">
         <div class="flex justify-between text-zinc-400"><span>Base inicial</span><span class="text-white font-semibold">${money(W.shift.openingBase)}</span></div>
-        <div class="flex justify-between text-zinc-400"><span>Ventas en efectivo (${W.draft.items.filter((i) => i.paymentMethod === 'efectivo').length})</span><span class="text-emerald-300 font-semibold">+${money(t.cash)}</span></div>
+        <div class="flex justify-between text-zinc-400"><span>Ventas en efectivo (${t.nCash})</span><span class="text-emerald-300 font-semibold">+${money(t.cash)}</span></div>
         <div class="flex justify-between text-zinc-400"><span>Gastos / vales</span><span class="text-rose-300 font-semibold">-${money(t.expenses)}</span></div>
-        <div class="flex justify-between text-zinc-500 border-t border-zinc-700 pt-2"><span><i class="fa-solid fa-building-columns"></i> Transferencias al banco (${W.draft.items.filter((i) => i.paymentMethod === 'transferencia').length})</span><span class="text-sky-300 font-semibold">${money(t.transfer)}</span></div>
+        <div class="flex justify-between text-zinc-500 border-t border-zinc-700 pt-2"><span><i class="fa-solid fa-building-columns"></i> Transferencias al banco (${t.nTransfer})</span><span class="text-sky-300 font-semibold">${money(t.transfer)}</span></div>
       </div>
 
       <form data-form="closeShift" class="space-y-3">

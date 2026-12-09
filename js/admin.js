@@ -308,6 +308,7 @@ function renderAudit(sh) {
   const closed = sh.status === 'closed';
   const cash = sh.items.filter((i) => i.paymentMethod === 'efectivo');
   const tr = sh.items.filter((i) => i.paymentMethod === 'transferencia');
+  const mixed = sh.items.filter((i) => i.paymentMethod === 'mixto');
   const sumOf = (l) => l.reduce((a, i) => a + i.subtotal, 0);
   const notes = sh.sheets.map((s) => s.parsed && s.parsed.notes).filter(Boolean);
   const written = sh.sheets.reduce((a, s) => a + ((s.parsed && s.parsed.writtenTotal) || 0), 0);
@@ -321,7 +322,8 @@ function renderAudit(sh) {
       <td class="py-2 pr-2 text-zinc-300 font-bold">${i.qty}</td>
       <td class="py-2 pr-2"><div class="text-zinc-100">${esc(i.description)}${!i.productId ? ' <span class="text-[10px] text-amber-300">(sin producto)</span>' : ''}${i.source === 'manual' ? ' <span class="text-[10px] text-zinc-500">(a mano)</span>' : ''}</div>
         ${i.rawText ? `<div class="text-[10px] text-zinc-500 italic">“${esc(i.rawText)}”</div>` : ''}</td>
-      <td class="py-2 text-right font-bold ${i.paymentMethod === 'transferencia' ? 'text-sky-300' : 'text-emerald-300'}">${money(i.subtotal)}</td>
+      <td class="py-2 text-right font-bold ${i.paymentMethod === 'transferencia' ? 'text-sky-300' : i.paymentMethod === 'mixto' ? 'text-violet-300' : 'text-emerald-300'}">${money(i.subtotal)}
+        ${i.paymentMethod === 'mixto' ? `<div class="text-[10px] font-normal"><span class="text-emerald-300">ef ${money(i.cashAmount)}</span> · <span class="text-sky-300">tr ${money(i.transferAmount)}</span></div>` : ''}</td>
     </tr>`;
 
   return `
@@ -349,6 +351,11 @@ function renderAudit(sh) {
         <div>
           <div class="text-xs font-bold uppercase tracking-wider text-sky-400 mb-1"><i class="fa-solid fa-building-columns"></i> Transferencias · ${money(sumOf(tr))}</div>
           <table class="w-full text-xs"><tbody class="divide-y divide-zinc-800">${tr.map(itemRow).join('')}</tbody></table>
+        </div>` : ''}
+      ${mixed.length ? `
+        <div>
+          <div class="text-xs font-bold uppercase tracking-wider text-violet-400 mb-1"><i class="fa-solid fa-code-merge"></i> Mixtas (parte y parte) · ${money(sumOf(mixed))}</div>
+          <table class="w-full text-xs"><tbody class="divide-y divide-zinc-800">${mixed.map(itemRow).join('')}</tbody></table>
         </div>` : ''}
       ${!sh.items.length ? '<p class="text-xs text-zinc-500">Sin ventas confirmadas.</p>' : ''}
       ${written > 0 ? `<p class="text-[11px] text-zinc-400">Total escrito a mano en la hoja: <b class="text-white">${money(written)}</b>${Math.abs(written - sumOf(sh.items)) > 0.009 ? ` <span class="text-amber-300">(difiere de lo confirmado: ${money(sumOf(sh.items))})</span>` : ' <span class="text-emerald-400">✓</span>'}</p>` : ''}
