@@ -50,9 +50,15 @@ const Admin = {
 async function loadAdminTab() {
   if (A.tab === 'resumen') A.summary = await api('/reports/summary' + qs());
   if (A.tab === 'turnos') A.shifts = await api('/shifts' + qs());
-  if (A.tab === 'inventario') A.products = await api('/products?all=1');
+  if (A.tab === 'inventario') {
+    if (!A.categories) A.categories = await api('/categories');
+    A.products = await api('/products?all=1');
+  }
   if (A.tab === 'personal') A.users = await api('/users');
-  if (A.tab === 'config') A.config = await api('/config');
+  if (A.tab === 'config') {
+    A.config = await api('/config');
+    A.categories = await api('/categories');
+  }
 }
 async function refreshAdmin() {
   await loadAdminTab();
@@ -88,7 +94,7 @@ function renderAdmin() {
     ['personal', 'fa-users-gear', 'Personal'],
     ['config', 'fa-gear', 'Configuración'],
   ];
-  const body = { resumen: renderSummary, turnos: renderShifts, inventario: renderInventory, personal: renderPeople, config: renderConfig }[A.tab]();
+  const body = { resumen: renderSummary, turnos: renderShifts, inventario: renderInventory, personal: renderPeople, config: () => renderConfig() + renderCategoriesCard() }[A.tab]();
   return `
     <header class="bg-brand-900/95 backdrop-blur border-b border-zinc-800 sticky top-0 z-20 safe-top">
       <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -244,7 +250,7 @@ function renderSummary() {
           <div class="flex items-center gap-2 text-sm">
             <span class="text-[10px] font-bold px-1.5 py-0.5 rounded ${l.branchId === 'local1' ? 'bg-amber-500/15 text-amber-300' : 'bg-sky-500/15 text-sky-300'}">${esc(branchShort(l.branchId))}</span>
             <span class="flex-1 min-w-0 truncate text-zinc-200">${esc(l.name)}</span>
-            <span class="font-bold ${l.qty <= 0 ? 'text-rose-400' : 'text-amber-300'}">${l.qty}</span><span class="text-[11px] text-zinc-500">/ mín ${l.minStock}</span>
+            <span class="font-bold ${l.qty <= 0 ? 'text-rose-400' : 'text-amber-300'}">${esc(fmtStock(l.qty, l.presentations))}</span><span class="text-[11px] text-zinc-500">/ mín ${esc(fmtStock(l.minStock, l.presentations))}</span>
           </div>`).join('')}</div>` : '<p class="text-xs text-emerald-400">Todo el stock está sobre el mínimo.</p>'}
       </div>
     </div>`;
@@ -319,7 +325,7 @@ function renderAudit(sh) {
   ];
   const itemRow = (i) => `
     <tr class="align-top">
-      <td class="py-2 pr-2 text-zinc-300 font-bold">${i.qty}</td>
+      <td class="py-2 pr-2 text-zinc-300 font-bold whitespace-nowrap">${esc(partsText(i.parts))}</td>
       <td class="py-2 pr-2"><div class="text-zinc-100">${esc(i.description)}${!i.productId ? ' <span class="text-[10px] text-amber-300">(sin producto)</span>' : ''}${i.source === 'manual' ? ' <span class="text-[10px] text-zinc-500">(a mano)</span>' : ''}</div>
         ${i.rawText ? `<div class="text-[10px] text-zinc-500 italic">“${esc(i.rawText)}”</div>` : ''}</td>
       <td class="py-2 text-right font-bold ${i.paymentMethod === 'transferencia' ? 'text-sky-300' : i.paymentMethod === 'mixto' ? 'text-violet-300' : 'text-emerald-300'}">${money(i.subtotal)}
@@ -406,23 +412,28 @@ Forms.reviewShift = async (form, d) => {
 function renderInventory() {
   const list = A.products;
   const visibleBranches = S.branches.filter((b) => A.branch === 'all' || A.branch === b.id);
-  const card = (p) => `
+  const cats = [...new Set(list.map((p) => p.category))];
+  const shown = list.filter((p) => !A.invCat || p.category === A.invCat);
+  const card = (p) => {
+    const pres = (p.presentations || []).slice().sort((a, b) => a.units - b.units);
+    const big = pres[pres.length - 1] || { units: 1, name: 'Unidad' };
+    return `
     <div class="inv-row card p-3.5 space-y-2.5 ${p.active ? '' : 'opacity-50'}" data-search="${esc(p.name + ' ' + p.category + ' ' + p.aliases)}">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
           <div class="text-sm font-bold text-white leading-snug">${esc(p.name)} ${p.active ? '' : '<span class="text-[10px] text-rose-300">(inactivo)</span>'}</div>
-          <div class="text-[11px] text-zinc-500">${esc(p.category)} · mín. ${p.minStock}u</div>
+          <div class="text-[11px] text-zinc-500">${esc(p.category)} · mín. ${esc(fmtStock(p.minStock, pres))}</div>
         </div>
-        <div class="text-right shrink-0">
-          <div class="text-sm font-extrabold text-amber-300">${money(p.price)}</div>
-          <div class="text-[10px] text-zinc-500">costo ${money(p.cost)}</div>
-        </div>
+        <div class="text-right shrink-0 text-[10px] text-zinc-500">costo ${money(p.cost)} c/u${big.units > 1 ? `<br/>${money(p.cost * big.units)} x ${esc(big.name.toLowerCase())}` : ''}</div>
+      </div>
+      <div class="flex flex-wrap gap-1">
+        ${pres.map((x) => `<span class="text-[11px] px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-200 border border-amber-500/20">${esc(x.name)}${x.units > 1 ? ` (${x.units})` : ''} <b>${money(x.price)}</b></span>`).join('')}
       </div>
       <div class="flex flex-wrap items-center gap-1.5">
         ${visibleBranches.map((b) => {
           const q = p.stock[b.id] ?? 0;
           const cls = q < 0 ? 'bg-rose-600 text-white' : q <= p.minStock ? 'bg-rose-500/20 text-rose-300' : 'bg-zinc-800 text-zinc-200';
-          return `<span class="text-xs font-bold px-2.5 py-1 rounded-lg ${cls}">${esc(branchShort(b.id))}: ${q}</span>`;
+          return `<span class="text-xs font-bold px-2.5 py-1 rounded-lg ${cls}" title="${q} unidades">${esc(branchShort(b.id))}: ${esc(fmtStock(q, pres))}</span>`;
         }).join('')}
         <div class="ml-auto flex gap-1">
           <button data-act="productModal" data-id="${p.id}" class="w-8 h-8 rounded-lg bg-zinc-800 text-zinc-300 hover:text-white" aria-label="Editar"><i class="fa-solid fa-pen"></i></button>
@@ -430,6 +441,7 @@ function renderInventory() {
         </div>
       </div>
     </div>`;
+  };
 
   return `
     <div class="flex flex-wrap gap-2">
@@ -443,115 +455,280 @@ function renderInventory() {
       <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 text-sm"></i>
       <input type="search" placeholder="Buscar producto…" data-input="filterRows" data-target=".inv-row" class="inp pl-10" />
     </div>
-    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">${list.map(card).join('') || '<p class="text-sm text-zinc-500">Aún no hay productos. Crea el primero.</p>'}</div>`;
+    <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
+      ${cats.map((c) => `<button data-act="invCat" data-cat="${esc(c)}" class="px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${A.invCat === c ? 'bg-amber-500 text-zinc-950 border-amber-500' : 'border-zinc-700 text-zinc-400'}">${esc(c)}</button>`).join('')}
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">${shown.map(card).join('') || '<p class="text-sm text-zinc-500">Aún no hay productos. Crea el primero.</p>'}</div>`;
 }
+Actions.invCat = (el) => {
+  A.invCat = A.invCat === el.dataset.cat ? '' : el.dataset.cat;
+  render();
+};
 
-const productSelect = (name = 'productId', selected) =>
-  `<select name="${name}" required class="inp text-sm">${A.products.filter((p) => p.active).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)} (${S.branches.map((b) => `${branchShort(b.id)}: ${p.stock[b.id] ?? 0}`).join(' | ')})</option>`).join('')}</select>`;
+const productById_ = (id) => A.products.find((p) => p.id === Number(id));
+const productSelect = (name = 'productId', selected, prefix = 'q') =>
+  `<select name="${name}" required data-change="pickerProduct" data-prefix="${prefix}" class="inp text-sm">${A.products.filter((p) => p.active).map((p) => `<option value="${p.id}" ${p.id === selected ? 'selected' : ''}>${esc(p.name)} (${S.branches.map((b) => `${branchShort(b.id)}: ${fmtStock(p.stock[b.id] ?? 0, p.presentations)}`).join(' | ')})</option>`).join('')}</select>`;
 const branchSelect = (name, selected) =>
   `<select name="${name}" required class="inp text-sm">${S.branches.map((b) => `<option value="${esc(b.id)}" ${b.id === selected ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>`;
+const firstActive = () => A.products.find((p) => p.active);
+Changes.pickerProduct = (el) => {
+  const p = productById_(el.value);
+  refreshPicker(el.dataset.prefix || 'q', p ? p.presentations : null);
+};
+
+// ---------------- Formulario de producto (con presentaciones) ----------------
+function categoryByName(name) {
+  return (A.categories || []).find((c) => c.name.toLowerCase() === String(name || '').toLowerCase());
+}
+function presFromCategory(catName, previous) {
+  const cat = categoryByName(catName);
+  const tpl = cat && cat.presentations.length ? cat.presentations : [{ name: 'Unidad', units: 1, alias: '' }];
+  return tpl.map((t) => {
+    const prev = (previous || []).find((x) => x.name.toLowerCase() === t.name.toLowerCase());
+    return { name: t.name, units: t.units, price: prev ? prev.price : '', alias: prev ? prev.alias || t.alias : t.alias || '' };
+  });
+}
+function biggest(pres) {
+  return pres.filter((x) => Number(x.units) > 0).slice().sort((a, b) => b.units - a.units)[0] || { name: 'Unidad', units: 1 };
+}
 
 Actions.productModal = (el) => {
-  const p = el.dataset.id ? A.products.find((x) => x.id === Number(el.dataset.id)) : null;
-  const cats = [...new Set(A.products.map((x) => x.category))];
-  openModal(`
-    ${modalHeader(p ? 'Editar producto' : 'Nuevo producto')}
-    <form data-form="saveProduct" data-id="${p ? p.id : ''}" class="p-5 space-y-3">
-      <div><label class="lbl">Nombre</label><input name="name" required maxlength="120" value="${esc(p?.name || '')}" placeholder="Ej: Whisky Buchanan's 12 Años 750ml" class="inp text-sm" /></div>
+  const p = el && el.dataset && el.dataset.id ? productById_(el.dataset.id) : null;
+  if (p) {
+    const pres = p.presentations.map((x) => ({ name: x.name, units: x.units, price: x.price, alias: x.alias || '' }));
+    const big = biggest(pres);
+    A.pf = {
+      id: p.id, name: p.brand || p.name, size: p.size || '', category: p.category, presentations: pres,
+      costValue: p.cost ? round2(p.cost * big.units) : '', costUnits: big.units,
+      minValue: p.minStock && p.minStock % big.units === 0 ? p.minStock / big.units : p.minStock || '', minUnits: p.minStock && p.minStock % big.units === 0 ? big.units : 1,
+      aliases: p.aliases || '', active: p.active, stock: {},
+    };
+  } else {
+    const cat = (A.categories && A.categories[0]) ? A.categories[0].name : 'General';
+    const pres = presFromCategory(cat);
+    const big = biggest(pres);
+    A.pf = { id: null, name: '', size: '', category: cat, presentations: pres, costValue: '', costUnits: big.units, minValue: '', minUnits: big.units, aliases: '', active: true, stock: {} };
+  }
+  openModal(renderProductForm());
+};
+
+function renderProductForm() {
+  const f = A.pf;
+  const cats = (A.categories || []).map((c) => c.name);
+  if (f.category && !cats.some((c) => c.toLowerCase() === f.category.toLowerCase())) cats.push(f.category);
+  const cat = categoryByName(f.category);
+  const sizes = cat ? cat.sizes : [];
+  const presOpts = (selUnits) => f.presentations.filter((x) => Number(x.units) > 0).slice().sort((a, b) => b.units - a.units)
+    .map((x) => `<option value="${x.units}" ${Number(selUnits) === Number(x.units) ? 'selected' : ''}>${esc(x.name || 'Unidad')}${x.units > 1 ? ` (${x.units} u)` : ''}</option>`).join('');
+  const big = biggest(f.presentations);
+  return `
+    ${modalHeader(f.id ? 'Editar producto' : 'Nuevo producto')}
+    <form data-form="saveProduct" class="p-5 space-y-4">
       <div class="grid grid-cols-2 gap-2.5">
-        <div><label class="lbl">Categoría</label><input name="category" list="cat-list" maxlength="60" value="${esc(p?.category || '')}" placeholder="Licores" class="inp text-sm" />
-          <datalist id="cat-list">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist></div>
-        <div><label class="lbl">Stock mínimo</label><input name="minStock" type="number" min="0" inputmode="numeric" value="${p?.minStock ?? 3}" class="inp text-sm" /></div>
-        <div><label class="lbl">Precio venta ($)</label><input name="price" type="number" step="0.01" min="0" inputmode="decimal" required value="${p ? p.price.toFixed(2) : ''}" class="inp text-sm font-bold" /></div>
-        <div><label class="lbl">Costo ($)</label><input name="cost" type="number" step="0.01" min="0" inputmode="decimal" value="${p ? p.cost.toFixed(2) : ''}" class="inp text-sm" /></div>
+        <div class="col-span-2"><label class="lbl">Categoría</label>
+          <select data-change="pfCategory" class="inp text-sm">${cats.map((c) => `<option ${c.toLowerCase() === String(f.category).toLowerCase() ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+        </div>
+        <div class="col-span-2"><label class="lbl">Nombre / marca</label>
+          <input data-input="pf" data-field="name" value="${esc(f.name)}" required maxlength="120" placeholder="Ej: Club Verde, Coca-Cola, Ron Abuelo Añejo" class="inp text-sm" /></div>
+        <div class="col-span-2"><label class="lbl">Tamaño</label>
+          <input data-input="pf" data-field="size" id="pf-size" value="${esc(f.size)}" maxlength="30" placeholder="Ej: 355ml, 750ml, 1L" class="inp text-sm" />
+          ${sizes.length ? `<div class="flex flex-wrap gap-1.5 mt-2">${sizes.map((z) => `<button type="button" data-act="pfSize" data-size="${esc(z)}" class="px-2.5 py-1 rounded-full text-[11px] font-bold border ${f.size === z ? 'bg-amber-500 text-zinc-950 border-amber-500' : 'border-zinc-700 text-zinc-300'}">${esc(z)}</button>`).join('')}</div>` : ''}
+          <p class="text-[11px] text-zinc-500 mt-1">Cada tamaño es un producto aparte (Coca-Cola 300ml y Coca-Cola 1L).</p>
+        </div>
       </div>
+
+      <div class="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold uppercase tracking-wider text-amber-300">Presentaciones y precios</span>
+          <button type="button" data-act="pfAddPres" class="text-[11px] font-bold text-amber-300"><i class="fa-solid fa-plus"></i> Agregar</button>
+        </div>
+        <div class="grid grid-cols-[1fr_64px_88px_28px] gap-1.5 text-[10px] uppercase tracking-wider text-zinc-500 px-0.5"><span>Nombre</span><span>Unid.</span><span>Precio $</span><span></span></div>
+        ${f.presentations.map((x, i) => `
+          <div class="grid grid-cols-[1fr_64px_88px_28px] gap-1.5 items-center">
+            <input data-input="pfPres" data-idx="${i}" data-field="name" value="${esc(x.name)}" placeholder="Six pack" class="inp text-sm py-2 px-2.5" />
+            <input data-change="pfPresUnits" data-idx="${i}" type="number" min="1" inputmode="numeric" value="${esc(x.units)}" class="inp text-sm py-2 px-2 text-center" ${Number(x.units) === 1 && f.presentations.filter((y) => Number(y.units) === 1).length === 1 ? 'readonly' : ''} />
+            <input data-input="pfPres" data-idx="${i}" data-field="price" type="number" step="0.01" min="0" inputmode="decimal" value="${x.price === '' ? '' : esc(x.price)}" placeholder="0.00" class="inp text-sm py-2 px-2 font-bold text-amber-200" />
+            <button type="button" data-act="pfDelPres" data-idx="${i}" class="w-7 h-7 rounded-lg text-zinc-500 hover:text-rose-400" aria-label="Quitar" ${Number(x.units) === 1 ? 'disabled' : ''}><i class="fa-solid fa-xmark"></i></button>
+          </div>`).join('')}
+        <p class="text-[11px] text-zinc-500">Deja vacío el precio de una presentación que no vendas: no se guardará. La de 1 unidad es obligatoria.</p>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <div><label class="lbl">Costo de compra $</label><input data-input="pf" data-field="costValue" type="number" step="0.01" min="0" inputmode="decimal" value="${esc(f.costValue)}" placeholder="0.00" class="inp text-sm" /></div>
+        <div><label class="lbl">por</label><select data-change="pfField" data-field="costUnits" class="inp text-sm">${presOpts(f.costUnits)}</select></div>
+        <div><label class="lbl">Stock mínimo</label><input data-input="pf" data-field="minValue" type="number" min="0" inputmode="numeric" value="${esc(f.minValue)}" placeholder="0" class="inp text-sm" /></div>
+        <div><label class="lbl">en</label><select data-change="pfField" data-field="minUnits" class="inp text-sm">${presOpts(f.minUnits)}</select></div>
+      </div>
+
       <div>
         <label class="lbl">Cómo lo escriben en el cuaderno</label>
-        <input name="aliases" maxlength="300" value="${esc(p?.aliases || '')}" placeholder="buchanans, buchanan, buchanas" class="inp text-sm" />
-        <p class="text-[11px] text-zinc-500 mt-1">Separados por comas. Ayuda a la IA a reconocer abreviaturas y errores de escritura.</p>
+        <input data-input="pf" data-field="aliases" value="${esc(f.aliases)}" maxlength="300" placeholder="club, club verde" class="inp text-sm" />
+        <p class="text-[11px] text-zinc-500 mt-1">Separado por comas. Ayuda a la IA a reconocer abreviaturas.</p>
       </div>
-      ${p ? `
-        <label class="flex items-center gap-2.5 text-sm text-zinc-300"><input type="checkbox" name="active" ${p.active ? 'checked' : ''} class="w-5 h-5 accent-amber-500" /> Producto activo (visible para trabajadores y la IA)</label>
+
+      ${f.id ? `
+        <label class="flex items-center gap-2.5 text-sm text-zinc-300"><input type="checkbox" data-change="pfActive" ${f.active ? 'checked' : ''} class="w-5 h-5 accent-amber-500" /> Producto activo (visible para trabajadores y la IA)</label>
+        <p class="text-[11px] text-zinc-500">Para cambiar el stock usa <b>Ingreso de mercadería</b> o <b>Ajuste por conteo</b>.</p>
       ` : `
-        <div class="grid grid-cols-2 gap-2.5">
-          ${S.branches.map((b) => `<div><label class="lbl">Stock inicial ${esc(branchShort(b.id))}</label><input name="stock_${esc(b.id)}" type="number" min="0" inputmode="numeric" value="0" class="inp text-sm" /></div>`).join('')}
+        <div class="space-y-2">
+          <span class="lbl">Stock inicial</span>
+          ${S.branches.map((b) => {
+            const st = f.stock[b.id] || {};
+            return `
+            <div class="grid grid-cols-[70px_1fr_1fr] gap-1.5 items-center">
+              <span class="text-xs font-bold text-zinc-300">${esc(branchShort(b.id))}</span>
+              <input data-input="pfStock" data-branch="${esc(b.id)}" data-field="n" type="number" min="0" inputmode="numeric" value="${esc(st.n || '')}" placeholder="${big.units > 1 ? esc(plural(big.name, 2)) : 'Unidades'}" class="inp text-sm py-2" />
+              ${big.units > 1 ? `<input data-input="pfStock" data-branch="${esc(b.id)}" data-field="loose" type="number" min="0" inputmode="numeric" value="${esc(st.loose || '')}" placeholder="+ unidades" class="inp text-sm py-2" />` : '<span></span>'}
+            </div>`;
+          }).join('')}
         </div>`}
-      <button type="submit" class="btn-primary w-full py-3">${p ? 'Guardar cambios' : 'Crear producto'}</button>
-    </form>`);
+      <button type="submit" class="btn-primary w-full py-3">${f.id ? 'Guardar cambios' : 'Crear producto'}</button>
+    </form>`;
+}
+function rerenderProductForm() {
+  const box = document.getElementById('modal-content');
+  const y = box.scrollTop;
+  box.innerHTML = renderProductForm();
+  box.scrollTop = y;
+}
+Inputs.pf = (el) => { A.pf[el.dataset.field] = el.value; };
+Inputs.pfPres = (el) => { A.pf.presentations[Number(el.dataset.idx)][el.dataset.field] = el.value; };
+Inputs.pfStock = (el) => {
+  const b = el.dataset.branch;
+  A.pf.stock[b] = A.pf.stock[b] || {};
+  A.pf.stock[b][el.dataset.field] = el.value;
 };
-Forms.saveProduct = async (form, d) => {
-  const id = form.dataset.id;
-  const body = { name: d.name, category: d.category, price: d.price, cost: d.cost || 0, minStock: d.minStock || 0, aliases: d.aliases };
-  if (id) {
-    body.active = d.active === 'on';
-    await api('/products/' + id, { method: 'PUT', body });
+Changes.pfField = (el) => { A.pf[el.dataset.field] = Number(el.value); };
+Changes.pfActive = (el) => { A.pf.active = el.checked; };
+Changes.pfPresUnits = (el) => {
+  A.pf.presentations[Number(el.dataset.idx)].units = Math.max(1, parseInt(el.value, 10) || 1);
+  rerenderProductForm();
+};
+Changes.pfCategory = (el) => {
+  A.pf.category = el.value;
+  A.pf.presentations = presFromCategory(el.value, A.pf.presentations);
+  const big = biggest(A.pf.presentations);
+  A.pf.costUnits = big.units;
+  A.pf.minUnits = big.units;
+  rerenderProductForm();
+};
+Actions.pfSize = (el) => {
+  A.pf.size = A.pf.size === el.dataset.size ? '' : el.dataset.size;
+  rerenderProductForm();
+};
+Actions.pfAddPres = () => {
+  if (A.pf.presentations.length >= 6) return toast('Máximo 6 presentaciones.', 'warning');
+  A.pf.presentations.push({ name: '', units: 2, price: '', alias: '' });
+  rerenderProductForm();
+};
+Actions.pfDelPres = (el) => {
+  A.pf.presentations.splice(Number(el.dataset.idx), 1);
+  rerenderProductForm();
+};
+
+Forms.saveProduct = async () => {
+  const f = A.pf;
+  const pres = f.presentations
+    .filter((x) => String(x.name).trim() && x.price !== '' && Number(x.price) > 0)
+    .map((x) => ({ name: String(x.name).trim(), units: Number(x.units), price: Number(x.price), alias: x.alias || '' }));
+  if (!pres.some((x) => x.units === 1)) throw new Error('Escribe el precio de la presentación de 1 unidad.');
+  if (!String(f.name).trim()) throw new Error('Escribe el nombre del producto.');
+  const costUnits = pres.some((x) => x.units === Number(f.costUnits)) ? Number(f.costUnits) : 1;
+  const minUnits = pres.some((x) => x.units === Number(f.minUnits)) ? Number(f.minUnits) : 1;
+  const body = {
+    name: f.name, size: f.size, category: f.category, presentations: pres,
+    cost: f.costValue === '' ? 0 : round2(Number(f.costValue) / costUnits * 10000) / 10000,
+    minStock: Math.round((Number(f.minValue) || 0) * minUnits),
+    aliases: f.aliases,
+  };
+  if (f.id) {
+    body.active = f.active;
+    await api('/products/' + f.id, { method: 'PUT', body });
   } else {
-    body.initialStock = Object.fromEntries(S.branches.map((b) => [b.id, Number(d['stock_' + b.id] || 0)]));
+    const big = biggest(pres);
+    body.initialStock = Object.fromEntries(S.branches.map((b) => {
+      const st = f.stock[b.id] || {};
+      return [b.id, (parseInt(st.n, 10) || 0) * big.units + (parseInt(st.loose, 10) || 0)];
+    }));
     await api('/products', { method: 'POST', body });
   }
   closeModal();
-  toast(id ? 'Producto actualizado' : 'Producto creado', 'success');
+  toast(f.id ? 'Producto actualizado' : 'Producto creado', 'success');
   await refreshAdmin();
 };
 
+// ---------------- Ingreso, traslado y ajuste (en cajas, six, unidades…) ----------------
 Actions.purchaseModal = () => {
+  const p = firstActive();
+  if (!p) return toast('Primero crea un producto.', 'warning');
   openModal(`
     ${modalHeader('Ingreso de mercadería', 'Compra a proveedor: suma stock al local elegido')}
     <form data-form="purchase" class="p-5 space-y-3">
-      <div><label class="lbl">Producto</label>${productSelect()}</div>
-      <div class="grid grid-cols-2 gap-2.5">
-        <div><label class="lbl">Local</label>${branchSelect('branchId', A.branch !== 'all' ? A.branch : 'local1')}</div>
-        <div><label class="lbl">Cantidad (unidades)</label><input name="qty" type="number" min="1" inputmode="numeric" required class="inp text-sm font-bold" /></div>
-      </div>
-      <div><label class="lbl">Nuevo costo unitario ($) <span class="normal-case font-normal text-zinc-500">— opcional</span></label><input name="unitCost" type="number" step="0.01" min="0" inputmode="decimal" class="inp text-sm" /></div>
+      <div><label class="lbl">Producto</label>${productSelect('productId', p.id, 'q')}</div>
+      <div><label class="lbl">Local</label>${branchSelect('branchId', A.branch !== 'all' ? A.branch : 'local1')}</div>
+      ${qtyPickerHtml('q', p.presentations, { label: 'Cantidad que llegó' })}
+      <div><label class="lbl">Costo de cada una de esas (opcional)</label><input name="unitCost" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Ej: costo de 1 caja" class="inp text-sm" />
+        <p class="text-[11px] text-zinc-500 mt-1">Si lo escribes, se actualiza el costo del producto.</p></div>
       <div><label class="lbl">Nota / proveedor</label><input name="note" maxlength="200" placeholder="Ej: Factura 001-234 Distribuidora X" class="inp text-sm" /></div>
       <button type="submit" class="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-extrabold text-sm">Registrar ingreso</button>
     </form>`);
 };
 Forms.purchase = async (form, d) => {
-  await api('/inventory/purchase', { method: 'POST', body: { productId: Number(d.productId), branchId: d.branchId, qty: Number(d.qty), unitCost: d.unitCost, note: d.note } });
+  const p = productById_(d.productId);
+  const v = pickerValue(d, 'q', p.presentations);
+  if (v.units < 1) throw new Error('Escribe la cantidad.');
+  const body = { productId: p.id, branchId: d.branchId, qty: v.units, note: [v.text, d.note].filter(Boolean).join(' · ') };
+  if (d.unitCost !== '') body.unitCost = round2(Number(d.unitCost) / v.per * 10000) / 10000;
+  await api('/inventory/purchase', { method: 'POST', body });
   closeModal();
-  toast('Ingreso registrado', 'success');
+  toast(`Ingreso registrado: ${v.text}`, 'success');
   await refreshAdmin();
 };
 
 Actions.transferModal = () => {
+  const p = firstActive();
+  if (!p) return toast('Primero crea un producto.', 'warning');
   openModal(`
     ${modalHeader('Traslado entre locales', 'Resta del origen y suma al destino automáticamente')}
     <form data-form="transfer" class="p-5 space-y-3">
-      <div><label class="lbl">Producto</label>${productSelect()}</div>
+      <div><label class="lbl">Producto</label>${productSelect('productId', p.id, 'q')}</div>
       <div class="grid grid-cols-2 gap-2.5">
         <div><label class="lbl">Desde</label>${branchSelect('from', 'local1')}</div>
         <div><label class="lbl">Hacia</label>${branchSelect('to', 'local2')}</div>
       </div>
-      <div><label class="lbl">Cantidad</label><input name="qty" type="number" min="1" inputmode="numeric" required class="inp text-sm font-bold" /></div>
+      ${qtyPickerHtml('q', p.presentations, { label: 'Cantidad a trasladar' })}
       <button type="submit" class="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 font-extrabold text-sm">Confirmar traslado</button>
     </form>`);
 };
 Forms.transfer = async (form, d) => {
-  await api('/inventory/transfer', { method: 'POST', body: { productId: Number(d.productId), from: d.from, to: d.to, qty: Number(d.qty) } });
+  const p = productById_(d.productId);
+  const v = pickerValue(d, 'q', p.presentations);
+  if (v.units < 1) throw new Error('Escribe la cantidad.');
+  await api('/inventory/transfer', { method: 'POST', body: { productId: p.id, from: d.from, to: d.to, qty: v.units } });
   closeModal();
-  toast('Traslado realizado', 'success');
+  toast(`Traslado realizado: ${v.text}`, 'success');
   await refreshAdmin();
 };
 
 Actions.adjustModal = () => {
+  const p = firstActive();
+  if (!p) return toast('Primero crea un producto.', 'warning');
   openModal(`
-    ${modalHeader('Ajuste por conteo físico', 'Escribe cuántas unidades contaste realmente en el local')}
+    ${modalHeader('Ajuste por conteo físico', 'Escribe cuánto contaste realmente en el local')}
     <form data-form="adjust" class="p-5 space-y-3">
-      <div><label class="lbl">Producto</label>${productSelect()}</div>
-      <div class="grid grid-cols-2 gap-2.5">
-        <div><label class="lbl">Local</label>${branchSelect('branchId', A.branch !== 'all' ? A.branch : 'local1')}</div>
-        <div><label class="lbl">Unidades contadas</label><input name="newQty" type="number" min="0" inputmode="numeric" required class="inp text-sm font-bold" /></div>
-      </div>
+      <div><label class="lbl">Producto</label>${productSelect('productId', p.id, 'q')}</div>
+      <div><label class="lbl">Local</label>${branchSelect('branchId', A.branch !== 'all' ? A.branch : 'local1')}</div>
+      ${qtyPickerHtml('q', p.presentations, { label: 'Cantidad contada' })}
       <div><label class="lbl">Motivo</label><input name="note" maxlength="200" placeholder="Ej: conteo mensual, botella rota" class="inp text-sm" /></div>
       <button type="submit" class="btn-primary w-full py-3">Guardar ajuste</button>
     </form>`);
 };
 Forms.adjust = async (form, d) => {
-  await api('/inventory/adjust', { method: 'POST', body: { productId: Number(d.productId), branchId: d.branchId, newQty: Number(d.newQty), note: d.note } });
+  const p = productById_(d.productId);
+  const v = pickerValue(d, 'q', p.presentations);
+  await api('/inventory/adjust', { method: 'POST', body: { productId: p.id, branchId: d.branchId, newQty: v.units, note: d.note } });
   closeModal();
-  toast('Stock ajustado', 'success');
+  toast(`Stock ajustado a ${fmtStock(v.units, p.presentations)}`, 'success');
   await refreshAdmin();
 };
 
@@ -762,4 +939,73 @@ Actions.copyAppLink = async () => {
   const link = location.href.split('#')[0].split('?')[0];
   try { await navigator.clipboard.writeText(link); toast('Dirección copiada', 'success', 1800); }
   catch { toast(link, 'info', 6000); }
+};
+
+// -------------------------------------------------------------------------
+// Categorías: presentaciones y tamaños sugeridos para cada una
+// -------------------------------------------------------------------------
+const presToText = (pres) => (pres || []).map((x) => `${x.name}=${x.units}`).join('; ');
+function textToPres(text, previous) {
+  return String(text || '').split(/[;\n]/).map((t) => t.trim()).filter(Boolean).map((t) => {
+    const m = t.match(/^(.+?)\s*[=:(]\s*(\d+)\s*\)?\s*u?$/i);
+    const name = (m ? m[1] : t).trim();
+    const units = m ? Math.max(1, parseInt(m[2], 10)) : 1;
+    const prev = (previous || []).find((x) => x.name.toLowerCase() === name.toLowerCase());
+    return { name, units, alias: prev ? prev.alias : '' };
+  });
+}
+function syncCats() {
+  document.querySelectorAll('[data-cat-row]').forEach((row) => {
+    const i = Number(row.dataset.catRow);
+    const c = A.categories[i];
+    if (!c) return;
+    c.name = row.querySelector('[name=cname]').value;
+    c.presentations = textToPres(row.querySelector('[name=cpres]').value, c.presentations);
+    c.sizes = row.querySelector('[name=csizes]').value.split(',').map((x) => x.trim()).filter(Boolean);
+  });
+}
+function renderCategoriesCard() {
+  const cats = A.categories || [];
+  return `
+    <div class="card p-4 sm:p-5 space-y-3">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 class="text-base font-bold text-white flex items-center gap-2"><i class="fa-solid fa-tags text-amber-400"></i> Categorías</h3>
+          <p class="text-xs text-zinc-400 mt-0.5">Al crear un producto, su categoría pone sola las presentaciones y los tamaños sugeridos. Escribe las presentaciones así: <b class="text-zinc-200">Unidad=1; Six pack=6; Caja=24</b>.</p>
+        </div>
+        <button type="button" data-act="catAdd" class="px-3 py-2 rounded-xl bg-zinc-800 text-zinc-200 text-xs font-bold"><i class="fa-solid fa-plus text-amber-400"></i> Agregar categoría</button>
+      </div>
+      <div class="hidden md:grid grid-cols-[160px_1fr_1fr_32px] gap-2 text-[10px] uppercase tracking-wider text-zinc-500 px-0.5"><span>Categoría</span><span>Presentaciones (nombre=unidades)</span><span>Tamaños sugeridos</span><span></span></div>
+      <div class="space-y-2">
+        ${cats.map((c, i) => `
+          <div data-cat-row="${i}" class="grid grid-cols-[1fr_32px] md:grid-cols-[160px_1fr_1fr_32px] gap-2 items-center rounded-xl md:rounded-none border md:border-0 border-zinc-800 p-2 md:p-0">
+            <input name="cname" value="${esc(c.name)}" maxlength="40" class="inp text-sm py-2 font-bold" aria-label="Categoría" />
+            <button type="button" data-act="catDel" data-idx="${i}" class="md:hidden w-8 h-8 rounded-lg text-zinc-500 hover:text-rose-400" aria-label="Quitar"><i class="fa-solid fa-trash"></i></button>
+            <input name="cpres" value="${esc(presToText(c.presentations))}" class="inp text-sm py-2 col-span-2 md:col-span-1" aria-label="Presentaciones" />
+            <input name="csizes" value="${esc((c.sizes || []).join(', '))}" placeholder="Ej: 375ml, 750ml, 1L" class="inp text-sm py-2 col-span-2 md:col-span-1" aria-label="Tamaños" />
+            <button type="button" data-act="catDel" data-idx="${i}" class="hidden md:block w-8 h-8 rounded-lg text-zinc-500 hover:text-rose-400" aria-label="Quitar"><i class="fa-solid fa-trash"></i></button>
+          </div>`).join('')}
+      </div>
+      <button type="button" data-act="catSave" class="btn-primary w-full py-3">Guardar categorías</button>
+      <p class="text-[11px] text-zinc-500">Cambiar una categoría no modifica los productos ya creados: solo se usa como plantilla para los nuevos.</p>
+    </div>`;
+}
+Actions.catAdd = () => {
+  syncCats();
+  A.categories.push({ name: 'Nueva categoría', presentations: [{ name: 'Unidad', units: 1, alias: '' }], sizes: [] });
+  render();
+};
+Actions.catDel = async (el) => {
+  syncCats();
+  const c = A.categories[Number(el.dataset.idx)];
+  const ok = await confirmDialog({ title: `¿Quitar la categoría "${esc(c.name)}"?`, body: 'Los productos que ya la usan no cambian.', ok: 'Quitar', danger: true });
+  if (!ok) return;
+  A.categories.splice(Number(el.dataset.idx), 1);
+  render();
+};
+Actions.catSave = async () => {
+  syncCats();
+  A.categories = await api('/categories', { method: 'PUT', body: { items: A.categories } });
+  toast('Categorías guardadas', 'success');
+  render();
 };

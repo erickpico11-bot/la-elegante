@@ -315,3 +315,55 @@ Inputs.filterRows = (el) => {
     row.style.display = !q || t.includes(q) ? '' : 'none';
   });
 };
+
+// -------------------------------------------------------------------------
+// Presentaciones (unidad, six pack, caja…) y stock en unidades
+// -------------------------------------------------------------------------
+const plural = (name, n) => (n === 1 || /s$/i.test(name) ? name : name + (/([aeiou]|pack)$/i.test(name) ? 's' : 'es'));
+
+/** Unidades → texto fácil de leer: "3 Cajas + 8 u". */
+function fmtStock(units, pres) {
+  const u = Number(units) || 0;
+  const big = (pres || []).filter((x) => x.units > 1).sort((a, b) => b.units - a.units)[0];
+  if (!big || Math.abs(u) < big.units) return `${u} u`;
+  const n = Math.trunc(u / big.units);
+  const rest = u - n * big.units;
+  return `${n} ${plural(big.name, Math.abs(n))}${rest ? ` + ${rest} u` : ''}`;
+}
+/** [{name:'Six pack', n:3}, {name:'Unidad', n:2}] → "3 Six pack + 2 Unidad" */
+function partsText(parts) {
+  return (parts || []).filter((x) => x.n > 0).map((x) => `${x.n} ${x.name}`).join(' + ') || '0';
+}
+/** Selector de cantidad: [n] × [presentación] + [sueltas]. Devuelve HTML. */
+function qtyPickerHtml(prefix, pres, { loose = true, value = '', label = 'Cantidad' } = {}) {
+  const list = (pres && pres.length ? pres : [{ name: 'Unidad', units: 1 }]).slice().sort((a, b) => b.units - a.units);
+  const hasBig = list.some((x) => x.units > 1);
+  return `
+    <div data-picker="${prefix}">
+      <label class="lbl">${label}</label>
+      <div class="flex gap-2">
+        <input name="${prefix}_n" type="number" min="0" inputmode="numeric" value="${esc(value)}" placeholder="0" class="inp text-sm font-bold w-24" />
+        <select name="${prefix}_u" class="inp text-sm flex-1">${list.map((x) => `<option value="${x.units}">${esc(x.name)}${x.units > 1 ? ` (${x.units} u)` : ''}</option>`).join('')}</select>
+      </div>
+      ${loose && hasBig ? `<input name="${prefix}_l" type="number" min="0" inputmode="numeric" placeholder="+ unidades sueltas (opcional)" class="inp text-sm mt-2" />` : ''}
+    </div>`;
+}
+/** Unidades totales y texto ("2 Caja + 3 u") a partir de los campos del selector. */
+function pickerValue(data, prefix, pres) {
+  const n = Math.max(0, parseInt(data[prefix + '_n'], 10) || 0);
+  const per = Math.max(1, parseInt(data[prefix + '_u'], 10) || 1);
+  const loose = Math.max(0, parseInt(data[prefix + '_l'], 10) || 0);
+  const p = (pres || []).find((x) => x.units === per);
+  const name = p ? p.name : 'u';
+  const text = [n ? `${n} ${per === 1 && !p ? 'u' : name}` : '', loose ? `${loose} u` : ''].filter(Boolean).join(' + ');
+  return { units: n * per + loose, text: text || '0', per };
+}
+/** Cambia las opciones del selector cuando se elige otro producto. */
+function refreshPicker(prefix, pres) {
+  const box = document.querySelector(`[data-picker="${prefix}"]`);
+  if (!box) return;
+  const lbl = box.querySelector('label');
+  const tmp = document.createElement('div');
+  tmp.innerHTML = qtyPickerHtml(prefix, pres, { loose: true, label: lbl ? lbl.innerHTML : 'Cantidad' });
+  box.replaceWith(tmp.firstElementChild);
+}

@@ -7,6 +7,7 @@ const W = {
   shift: null,
   branchStatus: null,
   tab: 'hoja',
+  stockCat: '',
   products: [],
   draft: { items: [], mergedSheets: [], confirmed: false },
   queue: [], // fotos pendientes en el teléfono
@@ -73,8 +74,39 @@ function applySplit(it) {
   return it;
 }
 
+/** Presentaciones de un producto (de menor a mayor). */
+function presOfProduct(p) {
+  return (p && p.presentations && p.presentations.length ? p.presentations : [{ name: 'Unidad', units: 1, price: p ? p.price : 0 }])
+    .slice().sort((a, b) => a.units - b.units);
+}
+/** Cantidades por presentación de una venta: [{name, units, price, n}]. */
+function buildParts(product, given, fallbackQty, fallbackPrice) {
+  if (!product) {
+    const n = Math.max(1, (given || []).reduce((a, g) => a + (Number(g.n) || 0) * (Number(g.units) || 1), 0) || Number(fallbackQty) || 1);
+    return [{ name: 'Unidad', units: 1, price: Number(fallbackPrice) || 0, n }];
+  }
+  const parts = presOfProduct(product).map((x) => ({ name: x.name, units: Number(x.units), price: Number(x.price) || 0, n: 0 }));
+  (given || []).forEach((g) => {
+    const m = parts.find((x) => x.name.toLowerCase() === String(g.name || '').toLowerCase()) || parts.find((x) => x.units === Number(g.units)) || parts[0];
+    m.n += Math.max(0, Number(g.n) || 0);
+  });
+  if (!parts.some((x) => x.n > 0)) parts[0].n = Math.max(1, Number(fallbackQty) || 1);
+  return parts;
+}
+/** Recalcula unidades, precio de lista y montos. */
+function recalcItem(it, resetSubtotal) {
+  it.qty = it.parts.reduce((a, x) => a + x.n * x.units, 0);
+  const list = round2(it.parts.reduce((a, x) => a + x.n * x.price, 0));
+  if (resetSubtotal) it.subtotal = list;
+  it.listPrice = list;
+  it.priceMismatch = it.productId ? Math.abs(list - it.subtotal) > 0.009 : false;
+  return applySplit(it);
+}
+
 function itemFromParsed(it, sheetId) {
-  return applySplit({
+  const product = it.productId ? productById(it.productId) : null;
+  const parts = buildParts(product, it.parts, it.qty, it.qty ? Number(it.subtotal) / it.qty : 0);
+  return recalcItem({
     key: newKey(),
     productId: it.productId || null,
     description: it.description,
@@ -89,7 +121,8 @@ function itemFromParsed(it, sheetId) {
     priceMismatch: !!it.priceMismatch,
     source: it.source || 'ocr',
     sheetId: sheetId || it.sheetId || null,
-  });
+    parts,
+  }, false);
 }
 
 function loadDraft() {
@@ -103,7 +136,10 @@ function loadDraft() {
     }
   }
   W.draft = d;
-  W.draft.items.forEach((i) => { if (i.cashAmount === undefined) applySplit(i); }); // borradores de la versión anterior
+  W.draft.items.forEach((i) => { // borradores de versiones anteriores
+    if (!i.parts) { i.parts = buildParts(i.productId ? productById(i.productId) : null, null, i.qty, i.unitPrice); recalcItem(i, false); }
+    if (i.cashAmount === undefined) applySplit(i);
+  });
   // Hojas leídas en otro momento que aún no están en el borrador
   for (const sh of W.shift.sheets || []) {
     if (sh.status === 'done' && sh.parsed && !W.draft.mergedSheets.includes(sh.id)) mergeSheet(sh.id, sh.parsed, false);
@@ -278,10 +314,19 @@ function touchDraft() {
 Actions.qty = (el) => {
   const it = findItem(el.dataset.key);
   if (!it) return;
-  it.qty = Math.max(1, it.qty + Number(el.dataset.delta));
-  if (it.unitPrice) it.subtotal = round2(it.qty * it.unitPrice);
-  it.priceMismatch = false;
-  applySplit(it);
+  const part = it.parts[0];
+  part.n = Math.max(1, part.n + Number(el.dataset.delta));
+  recalcItem(it, true);
+  touchDraft();
+};
+Actions.part = (el) => {
+  const it = findItem(el.dataset.key);
+  if (!it) return;
+  const part = it.parts[Number(el.dataset.idx)];
+  const before = part.n;
+  part.n = Math.max(0, part.n + Number(el.dataset.delta));
+  if (!it.parts.some((x) => x.n > 0)) { part.n = before; return; } // al menos una unidad
+  recalcItem(it, true);
   touchDraft();
 };
 Actions.toggleMethod = (el) => {
@@ -324,7 +369,7 @@ Changes.itemSubtotal = (el) => {
   const v = Number(el.value);
   if (!it || !Number.isFinite(v) || v < 0) return rerenderWorker();
   it.subtotal = round2(v);
-  it.priceMismatch = it.productId ? Math.abs(it.qty * it.unitPrice - it.subtotal) > 0.009 : false;
+  it.priceMismatch = it.productId ? Math.abs((it.listPrice || 0) - it.subtotal) > 0.009 : false;
   applySplit(it);
   touchDraft();
 };
@@ -334,11 +379,9 @@ Changes.itemProduct = (el) => {
   if (!it || !p) return;
   it.productId = p.id;
   it.description = p.name;
-  it.unitPrice = p.price;
-  if (!(it.subtotal > 0)) it.subtotal = round2(it.qty * p.price);
-  it.priceMismatch = Math.abs(it.qty * p.price - it.subtotal) > 0.009;
+  it.parts = buildParts(p, null, it.qty);
   it.confidence = 'alta';
-  applySplit(it);
+  recalcItem(it, !(it.subtotal > 0));
   touchDraft();
 };
 Forms.addManualItem = (form, d) => {
@@ -347,27 +390,27 @@ Forms.addManualItem = (form, d) => {
   const amount = d.amount !== '' && d.amount !== undefined ? round2(d.amount) : null;
   if (!p && !(amount > 0)) throw new Error('Para una venta sin producto escribe el monto.');
   if (!p && !String(d.description || '').trim()) throw new Error('Describe la venta (ej: "Cigarrillos").');
-  const manualTransfer = d.method === 'mixto' ? round2(d.transferPart || 0) : 0;
-  if (d.method === 'mixto') {
-    const total = amount !== null && amount >= 0 ? amount : round2(qty * p.price);
-    if (!(manualTransfer > 0 && manualTransfer < total)) throw new Error('En pago mixto escribe cuánto fue por transferencia (menos que el total).');
-  }
-  W.draft.items.push(applySplit({
+  const parts = buildParts(p, p ? [{ name: d.presName, n: qty }] : null, qty, amount ? amount / qty : 0);
+  const item = {
     key: newKey(),
     productId: p ? p.id : null,
     description: p ? p.name : String(d.description).trim(),
     rawText: '',
-    qty,
-    unitPrice: p ? p.price : round2((amount || 0) / qty),
-    subtotal: amount !== null && amount >= 0 ? amount : round2(qty * p.price),
+    parts,
+    subtotal: amount !== null && amount >= 0 ? amount : 0,
     paymentMethod: ['transferencia', 'mixto'].includes(d.method) ? d.method : 'efectivo',
-    transferAmount: manualTransfer,
+    transferAmount: d.method === 'mixto' ? round2(d.transferPart || 0) : 0,
     excluded: false,
     confidence: 'alta',
     priceMismatch: false,
     source: 'manual',
     sheetId: null,
-  }));
+  };
+  recalcItem(item, amount === null);
+  if (d.method === 'mixto' && !(item.transferAmount > 0 && item.transferAmount < item.subtotal)) {
+    throw new Error('En pago mixto escribe cuánto fue por transferencia (menos que el total).');
+  }
+  W.draft.items.push(applySplit(item));
   touchDraft();
   toast('Venta agregada', 'success', 1800);
 };
@@ -378,7 +421,12 @@ Changes.manualMethod = (el) => {
 Changes.manualProduct = (el) => {
   const desc = document.getElementById('manual-desc-wrap');
   if (desc) desc.classList.toggle('hidden', !!el.value);
+  const sel = document.getElementById('manual-pres');
+  if (sel) sel.innerHTML = presOptions(productById(el.value));
 };
+function presOptions(p) {
+  return presOfProduct(p).map((x) => `<option value="${esc(x.name)}">${esc(x.name)}${x.units > 1 ? ` (${x.units})` : ''}</option>`).join('');
+}
 
 async function confirmItems() {
   const body = {
@@ -387,6 +435,7 @@ async function confirmItems() {
       description: i.description,
       rawText: i.rawText,
       qty: i.qty,
+      parts: (i.parts || []).map((x) => ({ name: x.name, n: x.n })),
       subtotal: i.subtotal,
       paymentMethod: i.paymentMethod,
       transferAmount: i.transferAmount,
@@ -612,7 +661,7 @@ function renderActiveShift() {
   const tabs = [
     ['hoja', 'fa-camera', 'Hoja'],
     ['gastos', 'fa-receipt', `Gastos${W.shift.expenses.length ? ` (${W.shift.expenses.length})` : ''}`],
-    ['precios', 'fa-magnifying-glass', 'Precios'],
+    ['precios', 'fa-boxes-stacked', 'Stock'],
     ['cierre', 'fa-lock', 'Cerrar'],
   ];
   const content = { hoja: renderSheetTab, gastos: renderExpensesTab, precios: renderPricesTab, cierre: renderCloseTab }[W.tab]();
@@ -702,13 +751,14 @@ function renderSheetTab() {
       <div class="rounded-xl p-3 border border-dashed border-zinc-700 bg-zinc-900/60 flex items-center gap-3">
         <div class="min-w-0 flex-1">
           <div class="text-[11px] font-bold text-zinc-400"><i class="fa-solid fa-strikethrough"></i> La IA la vio TACHADA · no se suma</div>
-          <div class="text-sm text-zinc-500 line-through truncate">${it.qty} × ${esc(it.description)} · ${money(it.subtotal)}</div>
+          <div class="text-sm text-zinc-500 line-through truncate">${esc(partsText(it.parts))} · ${esc(it.description)} · ${money(it.subtotal)}</div>
           ${it.rawText ? `<div class="text-[11px] text-zinc-600 italic truncate">Escrito: “${esc(it.rawText)}”</div>` : ''}
         </div>
         <button data-act="includeItem" data-key="${it.key}" class="shrink-0 px-3 py-2 rounded-lg bg-amber-500/15 border border-amber-500/50 text-amber-300 text-[11px] font-bold">Sí se vendió<br/>· Incluir</button>
       </div>`;
     }
     const [mCls, mIcon, mLabel] = METHOD_STYLE[it.paymentMethod] || METHOD_STYLE.efectivo;
+    const multi = it.parts.length > 1;
     const warn = !it.productId || it.confidence === 'baja';
     const mixedMissing = it.paymentMethod === 'mixto' && !(it.transferAmount > 0 && it.transferAmount < it.subtotal);
     return `
@@ -723,16 +773,28 @@ function renderSheetTab() {
                  </select>`}
             ${it.rawText ? `<div class="text-[11px] text-zinc-500 italic mt-1 truncate">Escrito: “${esc(it.rawText)}”</div>` : ''}
             ${it.confidence === 'baja' && it.productId ? '<div class="text-[11px] text-amber-300 mt-0.5"><i class="fa-solid fa-eye"></i> Letra dudosa: verifica</div>' : ''}
-            ${it.priceMismatch && it.productId ? `<div class="text-[11px] text-sky-300 mt-0.5"><i class="fa-solid fa-tag"></i> Precio de lista: ${money(it.qty * it.unitPrice)}</div>` : ''}
+            ${it.priceMismatch && it.productId ? `<div class="text-[11px] text-sky-300 mt-0.5"><i class="fa-solid fa-tag"></i> Precio de lista: ${money(it.listPrice)}</div>` : ''}
           </div>
           <button data-act="removeItem" data-key="${it.key}" class="w-8 h-8 shrink-0 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10" aria-label="Quitar"><i class="fa-solid fa-trash"></i></button>
         </div>
+        ${multi ? `
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${it.parts.map((x, idx) => `
+            <div class="flex items-center rounded-lg border ${x.n ? 'border-amber-500/60 bg-amber-500/10' : 'border-zinc-700 bg-zinc-900'}">
+              <span class="pl-2.5 pr-0.5 text-[11px] font-bold whitespace-nowrap ${x.n ? 'text-amber-200' : 'text-zinc-500'}">${esc(x.name)}</span>
+              <button data-act="part" data-key="${it.key}" data-idx="${idx}" data-delta="-1" class="w-8 h-8 text-zinc-300 font-bold" aria-label="Menos ${esc(x.name)}">−</button>
+              <span class="w-5 text-center text-sm font-bold ${x.n ? 'text-white' : 'text-zinc-500'}">${x.n}</span>
+              <button data-act="part" data-key="${it.key}" data-idx="${idx}" data-delta="1" class="w-8 h-8 text-zinc-300 font-bold" aria-label="Más ${esc(x.name)}">+</button>
+            </div>`).join('')}
+          <span class="text-[11px] text-zinc-500">= ${it.qty} u</span>
+        </div>` : ''}
         <div class="flex items-center gap-2">
+          ${multi ? '' : `
           <div class="flex items-center bg-zinc-900 rounded-lg border border-zinc-700 shrink-0">
             <button data-act="qty" data-key="${it.key}" data-delta="-1" class="w-9 h-9 text-zinc-300 font-bold text-lg">−</button>
-            <span class="w-8 text-center text-sm font-bold text-white">${it.qty}</span>
+            <span class="w-8 text-center text-sm font-bold text-white">${it.parts[0].n}</span>
             <button data-act="qty" data-key="${it.key}" data-delta="1" class="w-9 h-9 text-zinc-300 font-bold text-lg">+</button>
-          </div>
+          </div>`}
           <button data-act="toggleMethod" data-key="${it.key}" class="flex-1 h-9 rounded-lg text-[11px] font-extrabold uppercase tracking-wide border ${mCls}">
             <span class="whitespace-nowrap"><i class="fa-solid ${mIcon}"></i> ${mLabel}</span>
           </button>
@@ -792,8 +854,9 @@ function renderSheetTab() {
         <form data-form="addManualItem" class="p-3 pt-0 space-y-2">
           <select name="productId" data-change="manualProduct" class="inp py-2.5 text-xs">${productOptions(null)}<option value="">Otro (sin producto del catálogo)</option></select>
           <div id="manual-desc-wrap" class="hidden"><input name="description" placeholder="Descripción (ej: Cigarrillos)" class="inp py-2.5 text-xs" /></div>
-          <div class="grid grid-cols-3 gap-2">
+          <div class="grid grid-cols-2 gap-2">
             <input name="qty" type="number" min="1" value="1" inputmode="numeric" class="inp py-2.5 text-xs text-center" aria-label="Cantidad" />
+            <select name="presName" id="manual-pres" class="inp py-2.5 text-xs" aria-label="Presentación">${presOptions(W.products[0])}</select>
             <input name="amount" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Monto $ (auto)" class="inp py-2.5 text-xs" />
             <select name="method" data-change="manualMethod" class="inp py-2.5 text-xs"><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="mixto">Mixto (parte y parte)</option></select>
           </div>
@@ -857,34 +920,59 @@ function renderExpensesTab() {
     </section>`;
 }
 
+Actions.stockCat = (el) => {
+  W.stockCat = el.dataset.cat === W.stockCat ? '' : el.dataset.cat;
+  rerenderWorker();
+};
+Actions.refreshStock = async () => {
+  W.products = await api('/products');
+  localStorage.setItem('le_cache_products', JSON.stringify(W.products));
+  toast('Stock actualizado', 'info', 1500);
+  rerenderWorker();
+};
+
 function renderPricesTab() {
-  const other = S.branches.filter((b) => b.id !== S.branchId);
+  const here = S.branches.find((b) => b.id === S.branchId);
+  const others = S.branches.filter((b) => b.id !== S.branchId);
+  const cats = [...new Set(W.products.map((p) => p.category))];
+  const list = W.products.filter((p) => !W.stockCat || p.category === W.stockCat);
+  const pill = (label, qty, p, strong) => {
+    const cls = qty <= 0 ? 'bg-rose-500/15 text-rose-300 border-rose-500/30' : qty <= p.minStock ? 'bg-amber-500/15 text-amber-200 border-amber-500/30' : 'bg-emerald-500/10 text-emerald-200 border-emerald-500/25';
+    return `<div class="flex-1 min-w-0 rounded-lg border px-2.5 py-1.5 ${cls}">
+      <div class="text-[10px] uppercase tracking-wider opacity-80 truncate">${esc(label)}</div>
+      <div class="text-sm ${strong ? 'font-extrabold' : 'font-bold'} truncate">${qty <= 0 ? 'No hay' : esc(fmtStock(qty, p.presentations))}</div>
+    </div>`;
+  };
   return `
     <section class="card p-4 sm:p-5 space-y-3">
-      <div>
-        <h3 class="text-base font-bold text-white flex items-center gap-2"><i class="fa-solid fa-magnifying-glass text-amber-400"></i> Precios y disponibilidad</h3>
-        <p class="text-xs text-zinc-400 mt-0.5">Stock en ${esc(branchName(S.branchId))}${other.length ? ' y en el otro local' : ''}.</p>
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <h3 class="text-base font-bold text-white flex items-center gap-2"><i class="fa-solid fa-boxes-stacked text-amber-400"></i> Stock y precios</h3>
+          <p class="text-xs text-zinc-400 mt-0.5">Lo que hay aquí y en el otro local. Si necesitas algo de allá, escríbele al administrador.</p>
+        </div>
+        <button data-act="refreshStock" class="w-9 h-9 shrink-0 rounded-lg bg-zinc-800 text-zinc-300" aria-label="Actualizar"><i class="fa-solid fa-rotate"></i></button>
       </div>
       <div class="relative">
         <i class="fa-solid fa-magnifying-glass absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 text-sm"></i>
         <input type="search" placeholder="Buscar producto…" data-input="filterRows" data-target=".price-row" class="inp pl-10" />
       </div>
-      <div class="divide-y divide-zinc-800 border border-zinc-800 rounded-xl overflow-hidden">
-        ${W.products.map((p) => {
-          const qty = p.stock[S.branchId] ?? 0;
-          const low = qty <= p.minStock;
-          return `
-            <div class="price-row p-3 bg-brand-800/40 flex items-center justify-between gap-2" data-search="${esc(p.name + ' ' + p.category)}">
+      <div class="flex gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1">
+        ${cats.map((c) => `<button data-act="stockCat" data-cat="${esc(c)}" class="px-3 py-1.5 rounded-full text-[11px] font-bold whitespace-nowrap border ${W.stockCat === c ? 'bg-amber-500 text-zinc-950 border-amber-500' : 'border-zinc-700 text-zinc-400'}">${esc(c)}</button>`).join('')}
+      </div>
+      <div class="space-y-2">
+        ${list.map((p) => `
+          <div class="price-row rounded-xl border border-zinc-800 bg-brand-800/40 p-3 space-y-2" data-search="${esc(p.name + ' ' + p.category)}">
+            <div class="flex items-start justify-between gap-2">
               <div class="min-w-0">
-                <div class="text-sm font-semibold text-white">${esc(p.name)}</div>
-                <div class="text-[11px] text-zinc-400">${esc(p.category)}${other.map((b) => ` · ${esc(branchShort(b.id))}: ${p.stock[b.id] ?? 0}`).join('')}</div>
+                <div class="text-sm font-semibold text-white leading-snug">${esc(p.name)}</div>
+                <div class="text-[11px] text-zinc-400">${presOfProduct(p).map((x) => `${esc(x.name)} <b class="text-amber-300">${money(x.price)}</b>`).join(' · ')}</div>
               </div>
-              <div class="flex items-center gap-2.5 shrink-0">
-                <span class="text-[11px] px-2 py-1 rounded-lg font-semibold ${qty <= 0 ? 'bg-rose-500/20 text-rose-300' : low ? 'bg-amber-500/20 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'}">${qty} disp.</span>
-                <span class="text-base font-extrabold text-white w-16 text-right">${money(p.price)}</span>
-              </div>
-            </div>`;
-        }).join('')}
+            </div>
+            <div class="flex gap-2">
+              ${here ? pill('Aquí · ' + branchShort(here.id), p.stock[here.id] ?? 0, p, true) : ''}
+              ${others.map((b) => pill(b.name, p.stock[b.id] ?? 0, p, false)).join('')}
+            </div>
+          </div>`).join('') || '<p class="text-xs text-zinc-500 text-center py-4">No hay productos en esta categoría.</p>'}
       </div>
     </section>`;
 }
