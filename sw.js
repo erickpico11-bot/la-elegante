@@ -2,7 +2,7 @@
    - Guarda la app en el teléfono para que abra aunque no haya internet.
    - No toca las llamadas al programa de Google (siempre van a internet).
    - VERSION cambia con cada actualización publicada: los celulares se actualizan solos. */
-const VERSION = 'cb280e412e';
+const VERSION = '20586fd73a';
 const CACHE = 'la-elegante-' + VERSION;
 const SHELL = [
   './',
@@ -13,6 +13,8 @@ const SHELL = [
   './js/queue.js',
   './js/worker.js',
   './js/admin.js',
+  './js/charts.js',
+  './js/analysis.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',

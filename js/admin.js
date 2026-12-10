@@ -5,6 +5,8 @@
 
 const A = {
   tab: 'resumen',
+  anRange: '30d',
+  anMetric: 'sales',
   branch: 'all',
   range: 'today',
   summary: null,
@@ -50,6 +52,7 @@ const Admin = {
 async function loadAdminTab() {
   if (A.tab === 'resumen') A.summary = await api('/reports/summary' + qs());
   if (A.tab === 'turnos') A.shifts = await api('/shifts' + qs());
+  if (A.tab === 'analisis') await loadAnalysis();
   if (A.tab === 'inventario') {
     if (!A.categories) A.categories = await api('/categories');
     A.products = await api('/products?all=1');
@@ -89,12 +92,13 @@ Actions.adminRefresh = () => refreshAdmin().then(() => toast('Datos actualizados
 function renderAdmin() {
   const tabs = [
     ['resumen', 'fa-chart-pie', 'Resumen'],
+    ['analisis', 'fa-chart-line', 'Análisis'],
     ['turnos', 'fa-file-invoice-dollar', 'Turnos y fotos'],
     ['inventario', 'fa-boxes-stacked', 'Inventario'],
     ['personal', 'fa-users-gear', 'Personal'],
     ['config', 'fa-gear', 'Configuración'],
   ];
-  const body = { resumen: renderSummary, turnos: renderShifts, inventario: renderInventory, personal: renderPeople, config: () => renderConfig() + renderCategoriesCard() }[A.tab]();
+  const body = { resumen: renderSummary, analisis: renderAnalysis, turnos: renderShifts, inventario: renderInventory, personal: renderPeople, config: () => renderConfig() + renderCategoriesCard() }[A.tab]();
   return `
     <header class="bg-brand-900/95 backdrop-blur border-b border-zinc-800 sticky top-0 z-20 safe-top">
       <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -216,7 +220,9 @@ function renderSummary() {
       ${kpi('Balance de cuadre', `<span class="${t.difference < -0.009 ? 'text-rose-400' : 'text-emerald-400'}">${signedMoney(t.difference)}</span>`, 'fa-scale-balanced', 'text-zinc-300',
           t.shortages < -0.009 ? `<span class="text-rose-400">Faltantes: ${money(t.shortages)}</span>` : '<span class="text-emerald-400">Sin faltantes</span>')}
       ${kpi('Gastos / vales', money(t.expenses), 'fa-receipt', 'text-rose-400')}
-      ${kpi('Ganancia bruta', money(t.profit), 'fa-chart-line', 'text-amber-400', '<span class="text-zinc-400">Ventas − costo de lo vendido</span>')}
+      ${kpi('Ganancia bruta', money(t.profit), 'fa-chart-line', 'text-amber-400', t.unlinkedSales > 0
+          ? `<span class="text-amber-300"><i class="fa-solid fa-triangle-exclamation"></i> ${money(t.unlinkedSales)} en ventas sin producto no se calcularon</span>`
+          : '<span class="text-zinc-400">Ventas − costo de lo vendido</span>')}
       ${kpi('Stock crítico', `${s.lowStock.length} prod.`, 'fa-triangle-exclamation', 'text-rose-400', '<button data-act="adminTab" data-tab="inventario" class="text-amber-400 hover:underline">Ver reposición →</button>')}
       ${kpi('Efectivo neto a recoger', money(t.cash - t.expenses + t.difference), 'fa-vault', 'text-emerald-400', '<span class="text-zinc-400">Ventas efectivo − gastos ± cuadre</span>')}
     </div>
@@ -327,7 +333,8 @@ function renderAudit(sh) {
     <tr class="align-top">
       <td class="py-2 pr-2 text-zinc-300 font-bold whitespace-nowrap">${esc(partsText(i.parts))}</td>
       <td class="py-2 pr-2"><div class="text-zinc-100">${esc(i.description)}${!i.productId ? ' <span class="text-[10px] text-amber-300">(sin producto)</span>' : ''}${i.source === 'manual' ? ' <span class="text-[10px] text-zinc-500">(a mano)</span>' : ''}</div>
-        ${i.rawText ? `<div class="text-[10px] text-zinc-500 italic">“${esc(i.rawText)}”</div>` : ''}</td>
+        ${i.rawText ? `<div class="text-[10px] text-zinc-500 italic">“${esc(i.rawText)}”</div>` : ''}
+        ${!i.productId && closed ? `<button data-act="assignItem" data-shift="${sh.id}" data-item="${i.id}" class="mt-1 px-2 py-1 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold"><i class="fa-solid fa-link"></i> Asignar producto</button>` : ''}</td>
       <td class="py-2 text-right font-bold ${i.paymentMethod === 'transferencia' ? 'text-sky-300' : i.paymentMethod === 'mixto' ? 'text-violet-300' : 'text-emerald-300'}">${money(i.subtotal)}
         ${i.paymentMethod === 'mixto' ? `<div class="text-[10px] font-normal"><span class="text-emerald-300">ef ${money(i.cashAmount)}</span> · <span class="text-sky-300">tr ${money(i.transferAmount)}</span></div>` : ''}</td>
     </tr>`;
@@ -383,6 +390,7 @@ function renderAudit(sh) {
           <div class="flex justify-between border-t border-zinc-700 pt-1.5 text-sm"><span class="font-bold">Diferencia</span><b>${diffLabel(sh.difference)}</b></div>
           <div class="flex justify-between pt-1"><span class="text-zinc-400">Transferencias (al banco)</span><b class="text-sky-300">${money(sh.transferSales)}</b></div>
           <div class="flex justify-between"><span class="text-zinc-400">Ganancia bruta del turno</span><b class="text-amber-300">${money(sh.grossProfit)}</b></div>
+          ${sh.unlinkedSales > 0 ? `<div class="text-[11px] text-amber-300"><i class="fa-solid fa-triangle-exclamation"></i> ${money(sh.unlinkedSales)} en ventas sin producto no entran en la ganancia. Usa “Asignar producto” en esas líneas.</div>` : ''}
         </div>
         ${sh.closeNote ? `<div class="text-xs rounded-xl border border-zinc-700 p-3 text-zinc-300"><b class="text-zinc-400">Nota del trabajador:</b> ${esc(sh.closeNote)}</div>` : ''}
         <form data-form="reviewShift" data-id="${sh.id}" class="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3.5 space-y-2.5">
@@ -395,6 +403,52 @@ function renderAudit(sh) {
         </form>` : `<div class="text-xs text-emerald-300 bg-emerald-500/10 rounded-xl p-3">Turno en curso: base ${money(sh.openingBase)}. El cuadre aparecerá cuando el trabajador cierre la caja.</div>`}
     </div>`;
 }
+
+// Asignar producto a una venta "sin producto" de un turno ya cerrado
+Actions.assignItem = async (el) => {
+  if (!A.products.length || !A.categories) {
+    A.products = await api('/products?all=1');
+  }
+  const sh = await api('/shifts/' + el.dataset.shift);
+  const it = sh.items.find((x) => x.id === Number(el.dataset.item));
+  const p = firstActive();
+  if (!p) return toast('Primero crea productos en Inventario.', 'warning');
+  A.assignShift = sh;
+  openModal(`
+    ${modalHeader('Asignar producto', `Venta: “${esc(it.rawText || it.description)}” · ${money(it.subtotal)}`)}
+    <form data-form="assignItem" data-shift="${sh.id}" data-item="${it.id}" class="p-5 space-y-3">
+      <div><label class="lbl">Producto</label>${productSelect('productId', p.id, 'a')}</div>
+      ${qtyPickerHtml('a', p.presentations, { label: 'Cantidad vendida', value: '1' })}
+      <label class="flex items-start gap-2.5 text-sm text-zinc-300">
+        <input type="checkbox" name="deductStock" class="w-5 h-5 mt-0.5 accent-amber-500" />
+        <span>Descontar también del stock de ${esc(sh.branchName)}<br/><span class="text-[11px] text-zinc-500">Déjalo sin marcar si el turno es de antes de cargar tu inventario.</span></span>
+      </label>
+      <button type="submit" class="btn-primary w-full py-3">Asignar y recalcular ganancia</button>
+      <button type="button" data-act="backToAudit" class="w-full py-2 text-xs text-zinc-400">Volver al turno</button>
+    </form>`);
+};
+Actions.backToAudit = () => openModal(renderAudit(A.assignShift));
+Forms.assignItem = async (form, d) => {
+  const p = productById_(d.productId);
+  const v = pickerValue(d, 'a', p.presentations);
+  if (v.units < 1) throw new Error('Escribe la cantidad.');
+  const pres = (p.presentations || []).slice().sort((a, b) => a.units - b.units);
+  const big = pres.find((x) => x.units === v.per) || pres[0];
+  const base = pres.find((x) => x.units === 1) || pres[0];
+  const n = Math.max(0, parseInt(d.a_n, 10) || 0);
+  const loose = Math.max(0, parseInt(d.a_l, 10) || 0);
+  const parts = [];
+  if (n) parts.push({ name: big.name, n });
+  if (loose) parts.push({ name: base.name, n: loose });
+  const detail = await api(`/shifts/${form.dataset.shift}/items/${form.dataset.item}/assign`, {
+    method: 'POST',
+    body: { productId: p.id, parts, deductStock: d.deductStock === 'on' },
+  });
+  A.assignShift = detail;
+  openModal(renderAudit(detail));
+  toast(`Asignado a ${p.name}. Ganancia del turno: ${money(detail.grossProfit)}`, 'success');
+  if (A.tab === 'resumen' || A.tab === 'turnos') loadAdminTab().then(() => {}).catch(() => {});
+};
 
 Forms.reviewShift = async (form, d) => {
   await api(`/shifts/${form.dataset.id}/review`, {

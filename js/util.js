@@ -325,10 +325,11 @@ const plural = (name, n) => (n === 1 || /s$/i.test(name) ? name : name + (/([aei
 function fmtStock(units, pres) {
   const u = Number(units) || 0;
   const big = (pres || []).filter((x) => x.units > 1).sort((a, b) => b.units - a.units)[0];
-  if (!big || Math.abs(u) < big.units) return `${u} u`;
+  const nb = '\u00a0'; // espacio que no se corta en dos líneas
+  if (!big || Math.abs(u) < big.units) return `${u}${nb}u`;
   const n = Math.trunc(u / big.units);
   const rest = u - n * big.units;
-  return `${n} ${plural(big.name, Math.abs(n))}${rest ? ` + ${rest} u` : ''}`;
+  return `${n}${nb}${plural(big.name, Math.abs(n)).replace(/ /g, nb)}${rest ? ` +${nb}${rest}${nb}u` : ''}`;
 }
 /** [{name:'Six pack', n:3}, {name:'Unidad', n:2}] → "3 Six pack + 2 Unidad" */
 function partsText(parts) {

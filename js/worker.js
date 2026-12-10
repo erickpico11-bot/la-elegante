@@ -117,6 +117,7 @@ function itemFromParsed(it, sheetId) {
     paymentMethod: it.paymentMethod,
     transferAmount: it.transferAmount,
     excluded: !!it.excluded,
+    other: !!it.other && !it.productId,
     confidence: it.confidence || 'alta',
     priceMismatch: !!it.priceMismatch,
     source: it.source || 'ocr',
@@ -130,7 +131,7 @@ function loadDraft() {
   try { d = JSON.parse(localStorage.getItem(draftKey()) || 'null'); } catch {}
   if (!d) {
     if (W.shift.itemsConfirmedAt) {
-      d = { items: W.shift.items.map((i) => itemFromParsed(i, i.sheetId)), mergedSheets: W.shift.sheets.map((s) => s.id), confirmed: true };
+      d = { items: W.shift.items.map((i) => itemFromParsed({ ...i, other: !i.productId }, i.sheetId)), mergedSheets: W.shift.sheets.map((s) => s.id), confirmed: true };
     } else {
       d = { items: [], mergedSheets: [], confirmed: false };
     }
@@ -354,6 +355,12 @@ Changes.itemTransfer = (el) => {
   applySplit(it);
   touchDraft();
 };
+Actions.unOther = (el) => {
+  const it = findItem(el.dataset.key);
+  if (!it) return;
+  it.other = false;
+  touchDraft();
+};
 Actions.includeItem = (el) => {
   const it = findItem(el.dataset.key);
   if (!it) return;
@@ -375,9 +382,16 @@ Changes.itemSubtotal = (el) => {
 };
 Changes.itemProduct = (el) => {
   const it = findItem(el.dataset.key);
+  if (it && el.value === '__other') {
+    it.other = true;
+    it.confidence = 'alta';
+    touchDraft();
+    return;
+  }
   const p = productById(el.value);
   if (!it || !p) return;
   it.productId = p.id;
+  it.other = false;
   it.description = p.name;
   it.parts = buildParts(p, null, it.qty);
   it.confidence = 'alta';
@@ -401,6 +415,7 @@ Forms.addManualItem = (form, d) => {
     paymentMethod: ['transferencia', 'mixto'].includes(d.method) ? d.method : 'efectivo',
     transferAmount: d.method === 'mixto' ? round2(d.transferPart || 0) : 0,
     excluded: false,
+    other: !p,
     confidence: 'alta',
     priceMismatch: false,
     source: 'manual',
@@ -452,17 +467,24 @@ function checkMixed() {
   const bad = W.draft.items.find((i) => !i.excluded && i.paymentMethod === 'mixto' && !(i.transferAmount > 0 && i.transferAmount < i.subtotal));
   if (bad) throw new Error(`En "${bad.description}" (pago mixto) escribe cuánto fue por transferencia.`);
 }
+/** Toda venta debe tener producto, o estar marcada a propósito como "Otro". */
+function checkProducts() {
+  const missing = W.draft.items.filter((i) => !i.excluded && !i.productId && !i.other).length;
+  if (missing) throw new Error(`Falta elegir el producto en ${missing} venta(s) (marcadas en amarillo). Si no está en el catálogo, elige "Otro".`);
+}
+async function confirmOthers() {
+  const others = W.draft.items.filter((i) => !i.excluded && !i.productId).length;
+  if (!others) return true;
+  return confirmDialog({
+    title: 'Hay ventas marcadas como "Otro"',
+    body: `${others} venta(s) no están en el catálogo. Se suma el dinero, pero <strong>no se descuenta stock</strong> ni cuentan para la ganancia. ¿Continuar?`,
+    ok: 'Sí, continuar',
+  });
+}
 Actions.confirmItems = async (el) => {
   checkMixed();
-  const missing = W.draft.items.filter((i) => !i.excluded && !i.productId).length;
-  if (missing) {
-    const ok = await confirmDialog({
-      title: 'Hay ventas sin producto',
-      body: `${missing} línea(s) no están asociadas a un producto. Se sumará el dinero pero <strong>no se descontará stock</strong> de esas líneas. ¿Continuar?`,
-      ok: 'Sí, confirmar',
-    });
-    if (!ok) return;
-  }
+  checkProducts();
+  if (!(await confirmOthers())) return;
   el.disabled = true;
   await confirmItems();
   toast('Ventas confirmadas. Ahora cuenta el efectivo del cajón.', 'success');
@@ -526,6 +548,7 @@ Actions.removeExpense = async (el) => {
 
 Forms.closeShift = async (form, d) => {
   if (W.queue.length) throw new Error('Aún hay fotos sin subir. Espera a tener internet para cerrar.');
+  checkProducts();
   const cash = Number(d.physicalCash);
   if (d.physicalCash === '' || !Number.isFinite(cash) || cash < 0) throw new Error('Escribe cuánto efectivo contaste en el cajón.');
   checkMixed();
@@ -759,7 +782,7 @@ function renderSheetTab() {
     }
     const [mCls, mIcon, mLabel] = METHOD_STYLE[it.paymentMethod] || METHOD_STYLE.efectivo;
     const multi = it.parts.length > 1;
-    const warn = !it.productId || it.confidence === 'baja';
+    const warn = (!it.productId && !it.other) || it.confidence === 'baja';
     const mixedMissing = it.paymentMethod === 'mixto' && !(it.transferAmount > 0 && it.transferAmount < it.subtotal);
     return `
       <div class="rounded-xl p-3 space-y-2.5 border ${warn || mixedMissing ? 'border-amber-500/60 bg-amber-500/5' : 'border-zinc-700/80 bg-brand-800'}">
@@ -767,10 +790,13 @@ function renderSheetTab() {
           <div class="min-w-0 flex-1">
             ${it.productId
               ? `<div class="text-sm font-semibold text-white leading-snug">${esc(it.description)}</div>`
-              : `<div class="text-[11px] text-amber-300 font-bold mb-1"><i class="fa-solid fa-circle-question"></i> Producto no reconocido: elige cuál es</div>
-                 <select data-change="itemProduct" data-key="${it.key}" class="inp py-2 text-xs">
-                   <option value="">— ${esc(it.description)} (sin descontar stock) —</option>${productOptions(null)}
-                 </select>`}
+              : it.other
+                ? `<div class="text-sm font-semibold text-white leading-snug">${esc(it.description)}</div>
+                   <div class="text-[11px] text-zinc-400 mt-0.5">Otro · no está en el catálogo (no descuenta stock) <button data-act="unOther" data-key="${it.key}" class="ml-1 underline text-amber-300">Elegir producto</button></div>`
+                : `<div class="text-[11px] text-amber-300 font-bold mb-1"><i class="fa-solid fa-circle-question"></i> Elige el producto: “${esc(it.description)}”</div>
+                   <select data-change="itemProduct" data-key="${it.key}" class="inp py-2 text-xs">
+                     <option value="">— Elige el producto —</option>${productOptions(null)}<option value="__other">Otro: no está en el catálogo</option>
+                   </select>`}
             ${it.rawText ? `<div class="text-[11px] text-zinc-500 italic mt-1 truncate">Escrito: “${esc(it.rawText)}”</div>` : ''}
             ${it.confidence === 'baja' && it.productId ? '<div class="text-[11px] text-amber-300 mt-0.5"><i class="fa-solid fa-eye"></i> Letra dudosa: verifica</div>' : ''}
             ${it.priceMismatch && it.productId ? `<div class="text-[11px] text-sky-300 mt-0.5"><i class="fa-solid fa-tag"></i> Precio de lista: ${money(it.listPrice)}</div>` : ''}
