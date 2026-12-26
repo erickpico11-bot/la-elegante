@@ -317,6 +317,7 @@ Actions.openAudit = async (el) => {
 };
 
 function renderAudit(sh) {
+  sh = { ...sh, sheets: (sh.sheets || []).filter((s) => s.status !== 'duplicate') }; // fotos enviadas dos veces
   const closed = sh.status === 'closed';
   const cash = sh.items.filter((i) => i.paymentMethod === 'efectivo');
   const tr = sh.items.filter((i) => i.paymentMethod === 'transferencia');

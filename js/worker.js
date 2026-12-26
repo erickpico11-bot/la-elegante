@@ -141,6 +141,15 @@ function loadDraft() {
     if (!i.parts) { i.parts = buildParts(i.productId ? productById(i.productId) : null, null, i.qty, i.unitPrice); recalcItem(i, false); }
     if (i.cashAmount === undefined) applySplit(i);
   });
+  // Fotos que llegaron repetidas (se enviaron dos veces): quitar sus ventas del borrador
+  const repeated = (W.shift.sheets || []).filter((sh) => sh.status === 'duplicate').map((sh) => sh.id);
+  const before = W.draft.items.length;
+  W.draft.items = W.draft.items.filter((i) => !repeated.includes(i.sheetId));
+  if (W.draft.items.length !== before) {
+    W.draft.confirmed = false;
+    setTimeout(() => toast(`Se quitaron ${before - W.draft.items.length} ventas repetidas: la misma foto se había enviado más de una vez.`, 'warning', 8000), 400);
+  }
+  repeated.forEach((id) => { if (!W.draft.mergedSheets.includes(id)) W.draft.mergedSheets.push(id); });
   // Hojas leídas en otro momento que aún no están en el borrador
   for (const sh of W.shift.sheets || []) {
     if (sh.status === 'done' && sh.parsed && !W.draft.mergedSheets.includes(sh.id)) mergeSheet(sh.id, sh.parsed, false);
@@ -150,9 +159,44 @@ function loadDraft() {
 function saveDraft() {
   if (W.shift) localStorage.setItem(draftKey(), JSON.stringify(W.draft));
 }
-function mergeSheet(sheetId, parsed, notify = true) {
+const lineKey = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+/** ¿Esta lectura es la misma hoja que otra ya sumada? (por ejemplo, se le volvió a tomar foto) */
+function similarSheet(parsed) {
+  const mine = (parsed.items || []).map((i) => lineKey(i.rawText || i.description)).filter(Boolean);
+  if (mine.length < 3) return null;
+  const bySheet = {};
+  W.draft.items.forEach((i) => { if (i.sheetId) (bySheet[i.sheetId] = bySheet[i.sheetId] || []).push(lineKey(i.rawText || i.description)); });
+  let best = null;
+  Object.keys(bySheet).forEach((id) => {
+    const pool = bySheet[id].slice();
+    let same = 0;
+    mine.forEach((k) => { const at = pool.indexOf(k); if (at >= 0) { same++; pool.splice(at, 1); } });
+    const ratio = same / mine.length;
+    if (ratio >= 0.6 && (!best || ratio > best.ratio)) best = { id: Number(id), same, total: mine.length, ratio };
+  });
+  return best;
+}
+async function mergeSheet(sheetId, parsed, notify = true) {
   if (W.draft.mergedSheets.includes(sheetId)) return;
   W.draft.mergedSheets.push(sheetId);
+  saveDraft();
+  if (notify) {
+    const sim = similarSheet(parsed);
+    if (sim) {
+      const n = (W.shift.sheets || []).filter((s) => s.status !== 'duplicate').findIndex((s) => s.id === sim.id) + 1;
+      const replace = await confirmDialog({
+        title: 'Parece la misma hoja',
+        body: `${sim.same} de ${sim.total} líneas son iguales a las de la hoja ${n || 'anterior'}. Si le volviste a tomar foto a la misma hoja, reemplaza la lectura anterior para no sumar las ventas dos veces.`,
+        ok: 'Reemplazar la anterior',
+        cancel: 'Son hojas distintas',
+      });
+      if (replace) {
+        const keepManual = W.draft.items.filter((i) => i.sheetId !== sim.id);
+        W.draft.items = keepManual;
+        toast('Se reemplazó la lectura anterior por la nueva.', 'success', 5000);
+      }
+    }
+  }
   (parsed.items || []).forEach((it) => W.draft.items.push(itemFromParsed(it, sheetId)));
   W.draft.confirmed = false;
   saveDraft();
@@ -161,6 +205,9 @@ function mergeSheet(sheetId, parsed, notify = true) {
     const n = all.filter((i) => !i.excluded).length;
     const crossed = all.length - n;
     toast(n ? `La IA leyó ${n} ventas${crossed ? ` y ${crossed} tachada(s)` : ''}. Revisa y confirma.` : 'La IA no encontró ventas en la foto. Intenta con otra más clara.', n ? 'success' : 'warning', 5000);
+    if (parsed.amountWarning) setTimeout(() => toast(parsed.amountWarning, 'warning', 9000), 600);
+    else if (parsed.backup) setTimeout(() => toast('Gemini estaba saturado y la leyó el modelo de respaldo: revisa los montos con cuidado.', 'warning', 8000), 600);
+    rerenderWorker();
   }
 }
 function draftTotals() {
@@ -202,6 +249,13 @@ async function processQueue(manual) {
           method: 'POST',
           body: { image: arrayBufferToBase64(q.buffer), mime: q.mime, takenAt: q.takenAt, clientRef: q.ref },
         });
+        if (r.pending) {
+          // El servidor ya está leyendo esta foto (se envió antes y se cortó la señal): esperar, no repetir
+          W.queueErrors[q.ref] = 'La IA todavía está leyendo esta hoja…';
+          W.pauseUntil = Date.now() + 25 * 1000;
+          setTimeout(() => processQueue(), 26 * 1000);
+          break;
+        }
         if (W.shift && W.shift.id === q.shiftId && r.parsed) mergeSheet(r.sheetId, r.parsed);
         await PhotoQueue.remove(q.ref);
         delete W.queueErrors[q.ref];
@@ -718,7 +772,7 @@ function renderActiveShift() {
 }
 
 function renderSheetTab() {
-  const sheets = W.shift.sheets || [];
+  const sheets = (W.shift.sheets || []).filter((s) => s.status !== 'duplicate');
   const items = W.draft.items;
   const t = draftTotals();
   const written = round2(sheets.reduce((a, s) => a + ((s.parsed && s.parsed.writtenTotal) || 0), 0));
@@ -756,6 +810,8 @@ function renderSheetTab() {
           </div>`}
           ${s.status === 'done'
             ? `<div class="text-[10px] text-emerald-400 mt-1"><i class="fa-solid fa-check"></i> Hoja ${i + 1} leída</div>`
+            : s.status === 'processing'
+            ? `<div class="text-[10px] text-amber-300 mt-1"><i class="fa-solid fa-spinner fa-spin"></i> Leyendo…</div>`
             : `<button data-act="retrySheet" data-id="${s.id}" class="mt-1 w-full text-[10px] font-bold px-2 py-1 rounded-lg bg-rose-500/20 text-rose-300"><i class="fa-solid fa-rotate"></i> Reintentar IA</button>`}
         </div>`).join('')}
     </div>` : '';

@@ -168,7 +168,7 @@ function modalHeader(title, subtitle = '') {
 }
 
 /** Diálogo de confirmación que devuelve una promesa. */
-function confirmDialog({ title, body, ok = 'Confirmar', danger = false }) {
+function confirmDialog({ title, body, ok = 'Confirmar', cancel = 'Cancelar', danger = false }) {
   return new Promise((resolve) => {
     confirmDialog._resolve = resolve;
     openModal(`
@@ -176,7 +176,7 @@ function confirmDialog({ title, body, ok = 'Confirmar', danger = false }) {
       <div class="p-5 space-y-4">
         <div class="text-sm text-zinc-300">${body}</div>
         <div class="grid grid-cols-2 gap-2">
-          <button data-act="confirmNo" class="py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-sm">Cancelar</button>
+          <button data-act="confirmNo" class="py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-bold text-sm">${cancel}</button>
           <button data-act="confirmYes" class="py-3 rounded-xl ${danger ? 'bg-rose-500 hover:bg-rose-400 text-white' : 'bg-amber-500 hover:bg-amber-400 text-zinc-950'} font-extrabold text-sm">${ok}</button>
         </div>
       </div>`);
